@@ -204,6 +204,49 @@ fn test_jobs_argument_parsing() {
 }
 
 #[test]
+fn test_hidden_flag() {
+    let temp = TempDir::new();
+    let root = temp.path();
+
+    // A project inside a hidden directory, only reachable with --hidden.
+    create_project(root, ".hidden_dir/proj", &["Makefile"]);
+    // A project inside a `.git` directory: `.git` is never traversed, even with --hidden.
+    create_project(root, "repo/.git/proj", &["Makefile"]);
+
+    let binary = env!("CARGO_BIN_EXE_code-clean");
+    for flag in ["-H", "--hidden"] {
+        let output = Command::new(binary)
+            .current_dir(root)
+            .env("LOG", "1")
+            .arg(flag)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("Failed to run code-clean");
+
+        assert!(output.status.success());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains(".hidden_dir"), "{flag} should traverse hidden directories: {stdout}");
+        assert!(!stdout.contains(".git/proj"), "{flag} should not traverse into .git: {stdout}");
+        // `.git` itself is still handled (git gc), it's just not descended into.
+        assert!(stdout.contains("gc"), "{flag} should still run git gc: {stdout}");
+    }
+
+    // Without the flag, the hidden directory is skipped.
+    let output = Command::new(binary)
+        .current_dir(root)
+        .env("LOG", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("Failed to run code-clean");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains(".hidden_dir"), "Hidden directories should be skipped by default: {stdout}");
+}
+
+#[test]
 fn test_empty_directory() {
     let temp = TempDir::new();
     let root = temp.path();

@@ -26,7 +26,8 @@ const MAX_KIDS: usize = 512 + 256;
 
 #[inline(always)]
 fn should_ignore(path: &Path) -> bool {
-    const IGNORE_LIST: &[&str] = &["node_modules"];
+    // `.git` is only reachable with `--hidden`, and descending into it never finds anything to clean.
+    const IGNORE_LIST: &[&str] = &["node_modules", ".git"];
     IGNORE_LIST.iter().any(|&ignore| path.ends_with(ignore))
 }
 
@@ -225,6 +226,7 @@ fn main() -> Result<()> {
         .and_then(|pos| env::args().nth(pos + 1).map(|v| usize::from_str(&v).unwrap()))
         .unwrap_or(MAX_KIDS);
     println!("Using {kids_limit} jobs");
+    let traverse_hidden = env::args().any(|a| a == "-H" || a == "--hidden");
     let is_log_out = env::var("LOG").map(|v| v == "1" || v == "true").unwrap_or(false);
     let mut dirs = Vec::with_capacity(512);
     let mut kids_manager = ChildrenManager::new(kids_limit, is_log_out);
@@ -237,7 +239,7 @@ fn main() -> Result<()> {
             let metadata = try_continue!(&mut kids_manager.stderr, entry.metadata(), path);
             try_continue!(&mut kids_manager.stderr, kids_manager.handle_path(&path), path);
             // This won't traverse symlinks, as `entry.metadata()` is the same as `symlink_metadata()`.
-            if metadata.is_dir() && !should_ignore(&path) && !is_hidden(&path) {
+            if metadata.is_dir() && !should_ignore(&path) && (traverse_hidden || !is_hidden(&path)) {
                 dirs.push(path);
             }
         }
