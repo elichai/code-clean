@@ -7,7 +7,7 @@ Frees disk space by cleaning every project under the current directory.
 | `Cargo.toml`   | `cargo clean --manifest-path Cargo.toml`        |
 | `Makefile`     | `make clean`                                    |
 | `build.ninja`  | `ninja clean`                                   |
-| `gradlew`      | `./gradlew clean`                               |
+| `gradlew`      | `./gradlew clean --no-daemon`                   |
 | `.git`         | `git gc`                                        |
 | `package.json` | deletes the `node_modules` directory next to it |
 

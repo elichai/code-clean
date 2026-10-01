@@ -94,7 +94,8 @@ impl ChildrenManager {
             }
             "Makefile" => self.spawn_command("make", &["clean".as_ref()], path),
             "build.ninja" => self.spawn_command("ninja", &["clean".as_ref()], path),
-            "gradlew" => self.spawn_command("./gradlew", &["clean".as_ref()], path),
+            // A daemon would keep running (and using memory) long after we exit.
+            "gradlew" => self.spawn_command("./gradlew", &["clean".as_ref(), "--no-daemon".as_ref()], path),
             // Without `--git-dir`, git searches parent directories when this `.git` is broken.
             ".git" => self.spawn_command("git", &["--git-dir".as_ref(), path.as_ref(), "gc".as_ref()], path),
             "package.json" => self.remove_node_modules(&path.with_file_name("node_modules")),
@@ -170,7 +171,7 @@ Cleans every project under the current directory:
   Cargo.toml    cargo clean --manifest-path Cargo.toml
   Makefile      make clean
   build.ninja   ninja clean
-  gradlew       ./gradlew clean
+  gradlew       ./gradlew clean --no-daemon
   .git          git gc
   package.json  deletes the node_modules directory next to it
 
