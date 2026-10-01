@@ -239,10 +239,11 @@ fn main() -> Result<()> {
         for entry in try_continue!(fs::read_dir(&dir), dir) {
             let entry = try_continue!(entry, dir);
             let path = entry.path();
-            let metadata = try_continue!(entry.metadata(), path);
+            // Usually comes from `readdir` without another syscall, and like `symlink_metadata()` it
+            // doesn't follow symlinks, so they aren't traversed.
+            let file_type = try_continue!(entry.file_type(), path);
             try_continue!(kids_manager.handle_path(&path), path);
-            // This won't traverse symlinks, as `entry.metadata()` is the same as `symlink_metadata()`.
-            if metadata.is_dir() && !should_ignore(&path) && (traverse_hidden || !is_hidden(&path)) {
+            if file_type.is_dir() && !should_ignore(&path) && (traverse_hidden || !is_hidden(&path)) {
                 dirs.push(path);
             }
         }
