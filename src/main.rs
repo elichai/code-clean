@@ -253,6 +253,7 @@ impl ChildProcess {
             child: Command::new(program)
                 .args(args)
                 .current_dir(path)
+                .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
                 .register_child()

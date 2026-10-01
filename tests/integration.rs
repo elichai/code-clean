@@ -1,7 +1,9 @@
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// Helper to create a directory and optionally a marker file inside it
 fn create_project(base: &Path, subpath: &str, files: &[&str]) {
@@ -386,6 +388,47 @@ fn test_log_environment_variable() {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(!stdout.contains("cargo clean"), "LOG=0 should not show command details");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_children_do_not_inherit_stdin() {
+    let temp = TempDir::new();
+    // The test keeps the tool's stdin open, so this blocks forever if the child inherits it.
+    create_script(&temp.path().join("proj"), "gradlew", "read -r line || true");
+
+    let binary = env!("CARGO_BIN_EXE_code-clean");
+    let child = Command::new(binary)
+        .current_dir(temp.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("Failed to run code-clean");
+    assert!(wait_with_timeout(child).status.success());
+}
+
+/// Creates an executable shell script.
+#[cfg(unix)]
+fn create_script(dir: &Path, name: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(dir).unwrap();
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Waits for `child` to exit, killing it and panicking if it takes too long.
+fn wait_with_timeout(mut child: Child) -> Output {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            panic!("code-clean did not exit in time");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    child.wait_with_output().unwrap()
 }
 
 /// A simple temporary directory guard that removes the directory on drop.
