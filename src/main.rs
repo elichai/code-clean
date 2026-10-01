@@ -94,8 +94,15 @@ impl ChildrenManager {
             }
             "Makefile" => self.spawn_command("make", &["clean".as_ref()], path),
             "build.ninja" => self.spawn_command("ninja", &["clean".as_ref()], path),
-            // A daemon would keep running (and using memory) long after we exit.
-            "gradlew" => self.spawn_command("./gradlew", &["clean".as_ref(), "--no-daemon".as_ref()], path),
+            "gradlew" => {
+                // A relative program path is resolved against a different directory on each platform.
+                #[cfg(windows)]
+                let program = path.with_file_name("gradlew.bat");
+                #[cfg(not(windows))]
+                let program = path;
+                // A daemon would keep running (and using memory) long after we exit.
+                self.spawn_command(program, &["clean".as_ref(), "--no-daemon".as_ref()], path)
+            }
             // Without `--git-dir`, git searches parent directories when this `.git` is broken.
             ".git" => self.spawn_command("git", &["--git-dir".as_ref(), path.as_ref(), "gc".as_ref()], path),
             "package.json" => self.remove_node_modules(&path.with_file_name("node_modules")),
@@ -103,12 +110,12 @@ impl ChildrenManager {
         }
     }
 
-    fn print_command(&self, program: &str, args: &[&OsStr], path: &Path) -> Result<()> {
+    fn print_command(&self, program: &OsStr, args: &[&OsStr], path: &Path) -> Result<()> {
         if !self.log_command {
             return Ok(());
         }
         let mut stdout = io::stdout().lock();
-        write!(stdout, "[{path}]: {program}", path = path.display())?;
+        write!(stdout, "[{path}]: {program}", path = path.display(), program = program.display())?;
         for arg in args {
             write!(stdout, " {}", arg.display())?;
         }
@@ -131,7 +138,8 @@ impl ChildrenManager {
     }
 
     /// Runs `program` in the directory of the `marker` file.
-    fn spawn_command(&mut self, program: &str, args: &[&OsStr], marker: &Path) -> Result<()> {
+    fn spawn_command(&mut self, program: impl AsRef<OsStr>, args: &[&OsStr], marker: &Path) -> Result<()> {
+        let program = program.as_ref();
         self.print_command(program, args, marker)?;
         let dir = marker.parent().expect("paths from `read_dir` have a parent");
         let mut cmd = Command::new(program);

@@ -238,6 +238,25 @@ fn test_invalid_arguments() {
 }
 
 #[test]
+fn test_gradlew_runs() {
+    let temp = TempDir::new();
+    let proj = temp.path().join("proj");
+    // The wrapper scripts create `ran` in their working directory.
+    #[cfg(unix)]
+    create_script(&proj, "gradlew", "touch ran");
+    #[cfg(windows)]
+    {
+        create_project(&proj, ".", &["gradlew"]);
+        fs::write(proj.join("gradlew.bat"), "@type nul > ran\r\n").unwrap();
+    }
+
+    let binary = env!("CARGO_BIN_EXE_code-clean");
+    let output = Command::new(binary).current_dir(temp.path()).output().expect("Failed to run code-clean");
+    assert!(output.status.success());
+    assert!(proj.join("ran").exists(), "gradlew should run: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
 fn test_no_toolchain_install() {
     let temp = TempDir::new();
     let root = temp.path();
