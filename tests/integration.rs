@@ -155,10 +155,8 @@ fn test_directory_traversal_and_detection() {
     }
 
     // 13. Deeply nested project - check it was found
-    assert!(
-        stdout.contains("a/b/c/d/e/f") || stdout.contains("a/b/c/d/e/f/Cargo.toml"),
-        "13. Should find deeply nested projects"
-    );
+    let nested: PathBuf = ["a", "b", "c", "d", "e", "f", "Cargo.toml"].iter().collect();
+    assert!(stdout.contains(&nested.display().to_string()), "13. Should find deeply nested projects");
 
     // Verify "Waiting for child processes" message
     assert!(stdout.contains("Waiting for child processes"), "Should print waiting message");
