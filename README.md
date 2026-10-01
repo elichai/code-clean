@@ -13,7 +13,10 @@ Frees disk space by cleaning every project under the current directory.
 | `package.json` | deletes the `node_modules` directory next to it |                   |
 
 `cargo clean` only runs where a `target` directory is next to `Cargo.toml`. This skips workspace members (the root
-cleans the whole workspace), crates that were never built, and projects with a custom target directory.
+cleans the whole workspace), crates that were never built, and projects with a custom target directory. The `target` directory itself isn't
+searched.
+
+In a CMake build tree, only the `Makefile` next to `CMakeCache.txt` runs, since it cleans the whole tree.
 
 Hidden directories are skipped unless you pass `-H`. `.git` and `node_modules` are never searched.
 Symlinks are never followed.

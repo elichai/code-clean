@@ -124,7 +124,7 @@ impl ChildrenManager {
         }
     }
 
-    fn handle_path(&mut self, path: &Path, is_dir: bool) -> Result<()> {
+    fn handle_path(&mut self, path: &Path, is_dir: bool, in_cmake_tree: bool) -> Result<()> {
         let Some(file_name) = path.file_name().and_then(OsStr::to_str) else { return Ok(()) };
         // Only `.git` can be a directory (it's a file in worktrees and submodules).
         if is_dir && file_name != ".git" {
@@ -136,7 +136,7 @@ impl ChildrenManager {
             "Cargo.toml" if fs::symlink_metadata(path.with_file_name("target")).is_ok_and(|m| m.is_dir()) => {
                 self.spawn_command("cargo", &["clean".as_ref(), "--manifest-path".as_ref(), path.as_ref()], path)
             }
-            "Makefile" if self.allowed.make => self.spawn_command("make", &["clean".as_ref()], path),
+            "Makefile" if self.allowed.make && !in_cmake_tree => self.spawn_command("make", &["clean".as_ref()], path),
             "build.ninja" => {
                 // The project's `clean` target (e.g. from CMake or Meson) can delete more than the built-in
                 // `-t clean`, but runs a command from build.ninja. If there's no such target, `run` ignores
@@ -324,19 +324,28 @@ fn main() -> Result<ExitCode> {
     let root = current_dir()?;
     // Only the filesystem of the root is measured, other mounts in the tree are not.
     let space_before = available_space(&root);
-    dirs.push(root.clone());
+    // Each directory comes with whether it's inside a CMake build tree.
+    dirs.push((root.clone(), false));
     //. Loop over subdirectories, this is a replacement of recursion. (to prevent stack overflow and smashing)
-    while let Some(dir) = dirs.pop() {
+    while let Some((dir, in_cmake_tree)) = dirs.pop() {
+        let subdirs = dirs.len();
+        let mut is_cmake_build_dir = false;
         for entry in try_continue!(kids_manager, fs::read_dir(&dir), dir) {
             let entry = try_continue!(kids_manager, entry, dir);
             let path = entry.path();
             // Usually comes from `readdir` without another syscall, and like `symlink_metadata()` it
             // doesn't follow symlinks, so they aren't traversed.
             let file_type = try_continue!(kids_manager, entry.file_type(), path);
-            try_continue!(kids_manager, kids_manager.handle_path(&path, file_type.is_dir()), path);
+            is_cmake_build_dir |= path.ends_with("CMakeCache.txt");
+            try_continue!(kids_manager, kids_manager.handle_path(&path, file_type.is_dir(), in_cmake_tree), path);
             if file_type.is_dir() && !should_ignore(&path) && (traverse_hidden || !is_hidden(&path)) {
-                dirs.push(path);
+                dirs.push((path, in_cmake_tree));
             }
+        }
+        // CMake writes a Makefile into every directory of its build tree, and the top one cleans all of them.
+        // Entries come in any order, so this is only known after reading the whole directory.
+        if is_cmake_build_dir {
+            dirs[subdirs..].iter_mut().for_each(|(_, in_tree)| *in_tree = true);
         }
     }
     writeln!(io::stdout(), "Waiting for child processes to finish")?;

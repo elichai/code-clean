@@ -427,6 +427,30 @@ fn test_cargo_target_is_not_searched() {
 }
 
 #[test]
+fn test_cmake_build_tree() {
+    let temp = TempDir::new();
+    let root = temp.path();
+    // CMake writes a Makefile into every directory of the build tree, but the top one cleans all of them.
+    create_project(root, "build", &["CMakeCache.txt", "Makefile"]);
+    create_project(root, "build/src", &["Makefile"]);
+    create_project(root, "build/src/lib", &["Makefile"]);
+    create_project(root, "other", &["Makefile"]);
+
+    let binary = env!("CARGO_BIN_EXE_code-clean");
+    let output = Command::new(binary)
+        .current_dir(root)
+        .env("LOG", "1")
+        .arg("--make")
+        .output()
+        .expect("Failed to run code-clean");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(ran(&stdout, "build/Makefile", "make clean"), "{stdout}");
+    assert!(ran(&stdout, "other/Makefile", "make clean"), "{stdout}");
+    assert_eq!(stdout.matches("]: make clean").count(), 2, "Only the top of the build tree is cleaned: {stdout}");
+}
+
+#[test]
 fn test_missing_tool_is_not_a_failure() {
     let temp = TempDir::new();
     create_built_cargo_project(temp.path(), "proj");
