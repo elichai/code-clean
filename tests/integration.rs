@@ -374,6 +374,57 @@ fi"#;
 }
 
 #[test]
+fn test_missing_tool_is_not_a_failure() {
+    let temp = TempDir::new();
+    create_project(temp.path(), "proj", &["Cargo.toml"]);
+    fs::create_dir(temp.path().join("proj/target")).unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_code-clean");
+    let output = Command::new(binary)
+        .current_dir(temp.path())
+        .env("PATH", temp.path().join("no_such_dir"))
+        .output()
+        .expect("Failed to run code-clean");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("=> cargo: "), "The missing tool should be reported: {stderr}");
+}
+
+/// Failures of code-clean itself fail the run. (Failing tools don't, see e.g. `test_large_child_stderr`.)
+#[cfg(unix)]
+#[test]
+fn test_own_failures_fail_the_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let set_mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    let binary = env!("CARGO_BIN_EXE_code-clean");
+
+    // A directory that can't be read.
+    let temp = TempDir::new();
+    let locked = temp.path().join("locked");
+    fs::create_dir(&locked).unwrap();
+    set_mode(&locked, 0o000);
+    let readable = fs::read_dir(&locked).is_ok(); // e.g. as root
+    let output = Command::new(binary).current_dir(temp.path()).output().expect("Failed to run code-clean");
+    set_mode(&locked, 0o755);
+    if !readable {
+        assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    // A node_modules that can't be deleted.
+    let temp = TempDir::new();
+    create_project(temp.path(), "web", &["package.json"]);
+    let pkg = temp.path().join("web/node_modules/pkg");
+    create_project(&pkg, "", &["index.js"]);
+    set_mode(&pkg, 0o555);
+    let output = Command::new(binary).current_dir(temp.path()).output().expect("Failed to run code-clean");
+    let deleted = !pkg.exists(); // e.g. as root
+    if !deleted {
+        set_mode(&pkg, 0o755);
+        assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+}
+
+#[test]
 fn test_no_toolchain_install() {
     let temp = TempDir::new();
     let root = temp.path();

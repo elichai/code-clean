@@ -6,16 +6,16 @@ use std::{
     fmt, fs,
     io::{self, Error, Result, Write},
     path::{Path, PathBuf},
-    process::{self, Command, Stdio},
+    process::{self, Command, ExitCode, Stdio},
     thread,
 };
 
 macro_rules! try_continue {
-    ($expr:expr, $path:ident) => {
+    ($manager:ident, $expr:expr, $path:ident) => {
         match $expr {
             Ok(val) => val,
             Err(err) => {
-                log_err(&$path, err)?;
+                $manager.fail(&$path, err)?;
                 continue;
             }
         }
@@ -42,7 +42,21 @@ fn log_err(path: &Path, err: impl fmt::Display) -> Result<()> {
     writeln!(io::stderr(), "Error in: {path:?} => {err}")
 }
 
-type JobResult = (PathBuf, Result<()>);
+/// Why a job failed.
+enum Failure {
+    /// code-clean couldn't do its part, e.g. spawn the tool or delete `node_modules`. Fails the run.
+    Own(Error),
+    /// The tool failed or couldn't run. That's common for reasons unrelated to cleaning, so it's only logged.
+    Tool(String),
+}
+
+impl From<Error> for Failure {
+    fn from(err: Error) -> Self {
+        Failure::Own(err)
+    }
+}
+
+type JobResult = std::result::Result<(), Failure>;
 
 /// Tools that run code from the project, so they only run when enabled.
 #[derive(Clone, Copy, Default)]
@@ -56,25 +70,34 @@ struct Allowed {
 struct ChildrenManager {
     running: usize,
     max_kids: usize,
-    tx: Sender<JobResult>,
-    rx: Receiver<JobResult>,
+    tx: Sender<(PathBuf, JobResult)>,
+    rx: Receiver<(PathBuf, JobResult)>,
     log_command: bool,
     allowed: Allowed,
+    /// Whether code-clean itself failed somewhere, so the run should fail.
+    failed: bool,
 }
 
 impl ChildrenManager {
     fn new(max_kids: usize, log_command: bool, allowed: Allowed) -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { running: 0, max_kids, tx, rx, log_command, allowed }
+        Self { running: 0, max_kids, tx, rx, log_command, allowed, failed: false }
+    }
+
+    /// Logs a failure of code-clean itself.
+    fn fail(&mut self, path: &Path, err: impl fmt::Display) -> Result<()> {
+        self.failed = true;
+        log_err(path, err)
     }
 
     /// Runs `job` on a new thread once a slot is free. Its error is reported against `path`.
-    fn spawn(&mut self, path: PathBuf, job: impl FnOnce() -> Result<()> + Send + 'static) -> Result<()> {
+    fn spawn(&mut self, path: PathBuf, job: impl FnOnce() -> JobResult + Send + 'static) -> Result<()> {
         self.reap(self.max_kids.saturating_sub(1))?;
         let tx = self.tx.clone();
         thread::Builder::new().spawn(move || {
             // Every job must report back, otherwise `reap` waits for it forever.
-            let res = panic::catch_unwind(AssertUnwindSafe(job)).unwrap_or_else(|_| Err(Error::other("job panicked")));
+            let res = panic::catch_unwind(AssertUnwindSafe(job))
+                .unwrap_or_else(|_| Err(Failure::Own(Error::other("job panicked"))));
             // Can only fail if the manager is gone, and then nobody is waiting for the result.
             let _ = tx.send((path, res));
         })?;
@@ -89,8 +112,10 @@ impl ChildrenManager {
             let done = if self.running > max_running { self.rx.recv().ok() } else { self.rx.try_recv().ok() };
             let Some((path, res)) = done else { return Ok(()) };
             self.running -= 1;
-            if let Err(err) = res {
-                log_err(&path, err)?;
+            match res {
+                Ok(()) => {}
+                Err(Failure::Own(err)) => self.fail(&path, err)?,
+                Err(Failure::Tool(msg)) => log_err(&path, msg)?,
             }
         }
     }
@@ -160,7 +185,7 @@ impl ChildrenManager {
             writeln!(io::stdout(), "[{path}]: rm -rf ", path = path.display())?;
         }
         let path = path.to_path_buf();
-        self.spawn(path.clone(), move || fs::remove_dir_all(path))
+        self.spawn(path.clone(), move || Ok(fs::remove_dir_all(path)?))
     }
 
     /// Runs `program` in the directory of the `marker` file.
@@ -197,10 +222,17 @@ impl Drop for ChildrenManager {
 }
 
 /// Runs `cmd` to completion and turns a failure into an error that includes its stderr.
-fn run(mut cmd: Command) -> Result<()> {
+fn run(mut cmd: Command) -> JobResult {
     const IGNORE_LIST: &[&str] = &["No rule to make target", "unknown target 'clean'"];
     // `output` reads stderr while the child runs, so the child can't block on a full pipe.
-    let output = cmd.output()?;
+    let output = match cmd.output() {
+        Ok(output) => output,
+        // The tool isn't installed, or isn't executable (e.g. a `gradlew` extracted from a zip).
+        Err(err) if matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => {
+            return Err(Failure::Tool(format!("{}: {err}", cmd.get_program().display())));
+        }
+        Err(err) => return Err(Failure::Own(err)),
+    };
     if output.status.success() {
         return Ok(());
     }
@@ -208,7 +240,7 @@ fn run(mut cmd: Command) -> Result<()> {
     if IGNORE_LIST.iter().any(|&s| stderr.contains(s)) {
         return Ok(()); // Ignore this error
     }
-    Err(Error::other(format!("{}, stderr: {stderr}", output.status)))
+    Err(Failure::Tool(format!("{}, stderr: {stderr}", output.status)))
 }
 
 const USAGE: &str = "\
@@ -236,7 +268,10 @@ Options:
       --trusted   Enable all of the above that run project code
   -h, --help      Print this help
 
-Set LOG=1 to print each command.";
+Set LOG=1 to print each command.
+
+Exits with 1 if code-clean itself failed somewhere, e.g. to read a directory.
+A tool that fails or can't run (e.g. isn't installed) is only reported.";
 
 struct Args {
     jobs: usize,
@@ -271,7 +306,7 @@ fn parse_args() -> std::result::Result<Args, String> {
     Ok(Args { jobs: jobs.unwrap_or_else(default_jobs), traverse_hidden, allowed })
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     let Args { jobs: kids_limit, traverse_hidden, allowed } = parse_args().unwrap_or_else(|msg| {
         eprintln!("error: {msg}\nRun `code-clean --help` for usage.");
         process::exit(2)
@@ -286,13 +321,13 @@ fn main() -> Result<()> {
     dirs.push(root.clone());
     //. Loop over subdirectories, this is a replacement of recursion. (to prevent stack overflow and smashing)
     while let Some(dir) = dirs.pop() {
-        for entry in try_continue!(fs::read_dir(&dir), dir) {
-            let entry = try_continue!(entry, dir);
+        for entry in try_continue!(kids_manager, fs::read_dir(&dir), dir) {
+            let entry = try_continue!(kids_manager, entry, dir);
             let path = entry.path();
             // Usually comes from `readdir` without another syscall, and like `symlink_metadata()` it
             // doesn't follow symlinks, so they aren't traversed.
-            let file_type = try_continue!(entry.file_type(), path);
-            try_continue!(kids_manager.handle_path(&path, file_type.is_dir()), path);
+            let file_type = try_continue!(kids_manager, entry.file_type(), path);
+            try_continue!(kids_manager, kids_manager.handle_path(&path, file_type.is_dir()), path);
             if file_type.is_dir() && !should_ignore(&path) && (traverse_hidden || !is_hidden(&path)) {
                 dirs.push(path);
             }
@@ -301,6 +336,7 @@ fn main() -> Result<()> {
     writeln!(io::stdout(), "Waiting for child processes to finish")?;
     // At the end wait for all currently running sub-processes to finish.
     kids_manager.reap(0)?;
+    let failed = kids_manager.failed;
     drop(kids_manager);
     // Other disk activity during the run also changes the free space, so this is approximate.
     match (space_before, available_space(&root)) {
@@ -309,7 +345,7 @@ fn main() -> Result<()> {
         (Err(err), _) | (_, Err(err)) => eprintln!("Failed to measure free disk space: {err}"),
     }
     println!("Done");
-    Ok(())
+    Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
 }
 
 /// Bytes available to unprivileged users on the filesystem containing `path`.

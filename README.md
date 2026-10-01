@@ -33,6 +33,10 @@ code-clean [-j <N>] [-H] [--make] [--gradle] [--ninja] [--trusted]
 - `--make`, `--gradle`, `--ninja`: enable that tool's project code. `--trusted`: enable all of them.
 - `LOG=1`: print each command.
 
+The exit code is 1 if code-clean itself failed somewhere, e.g. to read a directory or delete a `node_modules`. A tool
+that fails or can't run (e.g. isn't installed) is only reported, since that's common for reasons unrelated to
+cleaning.
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
