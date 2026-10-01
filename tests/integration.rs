@@ -15,6 +15,12 @@ fn create_project(base: &Path, subpath: &str, files: &[&str]) {
     }
 }
 
+/// Creates a Cargo project that was built, i.e. has a `target` directory.
+fn create_built_cargo_project(base: &Path, subpath: &str) {
+    create_project(base, subpath, &["Cargo.toml"]);
+    fs::create_dir(base.join(subpath).join("target")).unwrap();
+}
+
 #[test]
 fn test_directory_traversal_and_detection() {
     let temp = TempDir::new();
@@ -23,7 +29,7 @@ fn test_directory_traversal_and_detection() {
     // === Setup project structures ===
 
     // 1. Cargo project at root
-    create_project(root, ".", &["Cargo.toml"]);
+    create_built_cargo_project(root, ".");
 
     // 2. Nested Makefile project
     create_project(root, "subdir/make_project", &["Makefile"]);
@@ -52,16 +58,17 @@ fn test_directory_traversal_and_detection() {
     // === Edge cases ===
 
     // 8. Hidden directory should NOT be traversed (but .git is special)
-    create_project(root, ".hidden_dir", &["Cargo.toml"]); // Should be skipped
+    create_built_cargo_project(root, ".hidden_dir"); // Should be skipped
 
     // 9. Project inside node_modules should be ignored (node_modules is in IGNORE_LIST)
-    create_project(root, "ignored_path/node_modules/nested", &["Cargo.toml"]);
+    create_built_cargo_project(root, "ignored_path/node_modules/nested");
 
     // 10. Empty directories (no project files)
     fs::create_dir_all(root.join("empty_dir/nested_empty")).unwrap();
 
     // 11. Multiple project files in same directory
-    create_project(root, "multi_project", &["Cargo.toml", "Makefile"]);
+    create_project(root, "multi_project", &["Makefile"]);
+    create_built_cargo_project(root, "multi_project");
 
     // 12. Symlink to node_modules (should NOT be deleted - it's not a real dir)
     #[cfg(unix)]
@@ -74,7 +81,7 @@ fn test_directory_traversal_and_detection() {
     }
 
     // 13. Deeply nested project
-    create_project(root, "a/b/c/d/e/f", &["Cargo.toml"]);
+    create_built_cargo_project(root, "a/b/c/d/e/f");
 
     // === Run the tool ===
 
@@ -374,10 +381,32 @@ fi"#;
 }
 
 #[test]
+fn test_cargo_needs_target() {
+    let temp = TempDir::new();
+    let root = temp.path();
+    // A workspace's members share the root's `target`, so only the root is cleaned.
+    create_built_cargo_project(root, "workspace");
+    create_project(root, "workspace/member", &["Cargo.toml"]);
+    create_project(root, "never_built", &["Cargo.toml"]);
+    // A symlinked `target` may point anywhere, so it isn't cleaned either.
+    #[cfg(unix)]
+    {
+        create_project(root, "symlinked", &["Cargo.toml"]);
+        std::os::unix::fs::symlink(root.join("workspace/target"), root.join("symlinked/target")).unwrap();
+    }
+
+    let binary = env!("CARGO_BIN_EXE_code-clean");
+    let output = Command::new(binary).current_dir(root).env("LOG", "1").output().expect("Failed to run code-clean");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(ran(&stdout, "workspace/Cargo.toml", "cargo clean"), "{stdout}");
+    assert_eq!(stdout.matches("]: cargo clean").count(), 1, "Only the workspace root should be cleaned: {stdout}");
+}
+
+#[test]
 fn test_missing_tool_is_not_a_failure() {
     let temp = TempDir::new();
-    create_project(temp.path(), "proj", &["Cargo.toml"]);
-    fs::create_dir(temp.path().join("proj/target")).unwrap();
+    create_built_cargo_project(temp.path(), "proj");
 
     let binary = env!("CARGO_BIN_EXE_code-clean");
     let output = Command::new(binary)
@@ -428,7 +457,7 @@ fn test_own_failures_fail_the_run() {
 fn test_no_toolchain_install() {
     let temp = TempDir::new();
     let root = temp.path();
-    create_project(root, "proj", &["Cargo.toml"]);
+    create_built_cargo_project(root, "proj");
     // This toolchain doesn't exist, so even if rustup tries to install it, nothing is downloaded.
     fs::write(root.join("proj/rust-toolchain.toml"), "[toolchain]\nchannel = \"0.0.1\"\n").unwrap();
 
@@ -616,7 +645,7 @@ fn test_log_environment_variable() {
     let root = temp.path();
 
     // Create a simple project
-    create_project(root, ".", &["Cargo.toml"]);
+    create_built_cargo_project(root, ".");
 
     let binary = env!("CARGO_BIN_EXE_code-clean");
 

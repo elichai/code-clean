@@ -12,6 +12,9 @@ Frees disk space by cleaning every project under the current directory.
 | `.git`         | `git gc`                                        |                   |
 | `package.json` | deletes the `node_modules` directory next to it |                   |
 
+`cargo clean` only runs where a `target` directory is next to `Cargo.toml`. This skips workspace members (the root
+cleans the whole workspace), crates that were never built, and projects with a custom target directory.
+
 Hidden directories are skipped unless you pass `-H`. `.git` and `node_modules` are never searched.
 Symlinks are never followed.
 

@@ -127,7 +127,9 @@ impl ChildrenManager {
             return Ok(());
         }
         match file_name {
-            "Cargo.toml" => {
+            // Workspace members and crates that were never built have no `target` next to them. This also
+            // skips projects with a custom target dir.
+            "Cargo.toml" if fs::symlink_metadata(path.with_file_name("target")).is_ok_and(|m| m.is_dir()) => {
                 self.spawn_command("cargo", &["clean".as_ref(), "--manifest-path".as_ref(), path.as_ref()], path)
             }
             "Makefile" if self.allowed.make => self.spawn_command("make", &["clean".as_ref()], path),
@@ -247,7 +249,7 @@ const USAGE: &str = "\
 Usage: code-clean [OPTIONS]
 
 Cleans every project under the current directory:
-  Cargo.toml    cargo clean --manifest-path Cargo.toml
+  Cargo.toml    cargo clean --manifest-path Cargo.toml (if target/ is next to it)
   Makefile      make clean                   (only with --make)
   build.ninja   ninja clean                  (only with --ninja)
                 ninja -t clean
