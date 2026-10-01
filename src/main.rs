@@ -24,14 +24,12 @@ macro_rules! try_continue {
 // We don't want to overwhelm the system with open files
 const MAX_KIDS: usize = 512 + 256;
 
-#[inline(always)]
 fn should_ignore(path: &Path) -> bool {
     // `.git` is only reachable with `--hidden`, and descending into it never finds anything to clean.
     const IGNORE_LIST: &[&str] = &["node_modules", ".git"];
     IGNORE_LIST.iter().any(|&ignore| path.ends_with(ignore))
 }
 
-#[inline(always)]
 fn is_hidden(path: &Path) -> bool {
     path.file_name().and_then(OsStr::to_str).map(|s| s.starts_with('.')).unwrap_or(false)
 }
@@ -45,7 +43,6 @@ struct ChildrenManager {
 }
 
 impl ChildrenManager {
-    #[inline(always)]
     fn new(cap: usize, log_command: bool) -> Self {
         Self {
             kids: Vec::with_capacity(cap),
@@ -55,7 +52,6 @@ impl ChildrenManager {
             log_command,
         }
     }
-    #[inline(always)]
     fn push_wait(&mut self, kid: ChildProcess) -> Result<()> {
         // IMPORTANT: Add the child FIRST, before calling wait_remove.
         // Otherwise, waitpid could return this child's PID before we track it.
@@ -72,7 +68,6 @@ impl ChildrenManager {
         Ok(())
     }
 
-    #[inline(always)]
     fn try_wait_remove(&mut self) -> Result<()> {
         let mut i = 0;
         while i < self.kids.len() {
@@ -85,7 +80,6 @@ impl ChildrenManager {
         Ok(())
     }
 
-    #[inline(always)]
     fn wait_remove(&mut self) -> Result<()> {
         match os_wait::wait_on_children(&self.kids) {
             Err(err) => self.stderr.log_os_err(err),
@@ -93,7 +87,6 @@ impl ChildrenManager {
         }
     }
 
-    #[inline(always)]
     fn handle_path(&mut self, path: &Path) -> Result<()> {
         let child = path
             .file_name()
@@ -116,7 +109,6 @@ impl ChildrenManager {
         Ok(())
     }
 
-    #[inline(always)]
     fn print_command(&mut self, program: &str, args: &[&OsStr], path: &Path) -> Result<()> {
         if !self.log_command {
             return Ok(());
@@ -128,7 +120,6 @@ impl ChildrenManager {
         writeln!(&mut self.stdout)
     }
 
-    #[inline(always)]
     fn new_child_node_modules(&mut self, path: &Path) -> Result<()> {
         assert!(path.ends_with("node_modules"));
         // use symlink_metadata to make sure it's a directory and not follow the symlink
@@ -141,35 +132,28 @@ impl ChildrenManager {
         fs::remove_dir_all(path)
     }
 
-    #[inline(always)]
     fn new_child(&mut self, program: &str, args: &[&OsStr], path: &Path) -> Result<ChildProcess> {
         self.print_command(program, args, path)?;
         ChildProcess::new(program, args, path)
     }
-    #[inline(always)]
     fn new_child_make_clean(&mut self, path: &Path) -> Result<ChildProcess> {
         self.new_child("make", &["clean".as_ref()], path)
     }
-    #[inline(always)]
     fn new_child_gradlew_clean(&mut self, path: &Path) -> Result<ChildProcess> {
         self.new_child("./gradlew", &["clean".as_ref()], path)
     }
-    #[inline(always)]
     fn new_child_ninja_clean(&mut self, path: &Path) -> Result<ChildProcess> {
         self.new_child("ninja", &["clean".as_ref()], path)
     }
-    #[inline(always)]
     fn new_child_cargo_clean(&mut self, path: &Path) -> Result<ChildProcess> {
         self.new_child("cargo", &["clean".as_ref(), "--manifest-path".as_ref(), path.as_ref()], path)
     }
-    #[inline(always)]
     fn new_child_git_clean(&mut self, path: &Path) -> Result<ChildProcess> {
         self.new_child("git", &["gc".as_ref()], path)
     }
 }
 
 impl Drop for ChildrenManager {
-    #[inline(always)]
     fn drop(&mut self) {
         // Wait on all sub-processes.
         self.kids.drain(..).for_each(|child| {
@@ -184,21 +168,17 @@ struct StdErrManager {
 }
 
 impl StdErrManager {
-    #[inline(always)]
     fn new() -> Self {
         Self { stderr: io::stderr().lock(), buf: String::with_capacity(256) }
     }
 
-    #[inline(always)]
     fn log_err(&mut self, path: &impl AsRef<Path>, err: impl std::error::Error) -> Result<()> {
         writeln!(&mut self.stderr, "Error in: {:?} => {}", path.as_ref(), err)
     }
-    #[inline(always)]
     fn log_os_err(&mut self, err: impl std::error::Error) -> Result<()> {
         writeln!(&mut self.stderr, "Operating System Error: {err}")
     }
 
-    #[inline(always)]
     fn log_child_stderr(
         &mut self,
         path: &impl AsRef<Path>,
@@ -266,7 +246,6 @@ struct ChildProcess {
 }
 
 impl ChildProcess {
-    #[inline(always)]
     fn new(program: &str, args: &[&OsStr], path: &Path) -> Result<Self> {
         assert!(path.is_absolute());
         let path = path.parent().unwrap();
@@ -282,14 +261,12 @@ impl ChildProcess {
         })
     }
 
-    #[inline(always)]
     fn try_wait_log(&mut self, stderr_manager: &mut StdErrManager) -> Result<bool> {
         self.child
             .try_wait()
             .transpose()
             .map_or_else(|| Ok(false), |res| self.log_res(stderr_manager, res).map(|()| true))
     }
-    #[inline(always)]
     fn log_output(&mut self, status: ExitStatus, stderr_manager: &mut StdErrManager) -> Result<()> {
         if status.success() {
             Ok(())
@@ -297,14 +274,12 @@ impl ChildProcess {
             stderr_manager.log_child_stderr(&self.path, status, &mut self.child.stderr)
         }
     }
-    #[inline(always)]
     fn log_res(&mut self, stderr_manager: &mut StdErrManager, res: Result<ExitStatus>) -> Result<()> {
         match res {
             Err(err) => stderr_manager.log_err(&self.path, err),
             Ok(status) => self.log_output(status, stderr_manager),
         }
     }
-    #[inline(always)]
     fn wait_log(mut self, stderr_manager: &mut StdErrManager) -> Result<()> {
         let res = self.child.wait();
         self.log_res(stderr_manager, res)
@@ -352,14 +327,12 @@ mod os_wait {
     }
 
     impl RegisterChild for Command {
-        #[inline(always)]
         fn register_child(&mut self) -> &mut Self {
             self.process_group(get_pgid())
         }
     }
 
     /// Returns the exit status and the index of the child process that exited.
-    #[inline(always)]
     pub(super) fn wait_on_children(processes: &[ChildProcess]) -> Result<(ExitStatus, usize)> {
         let mut status: c_int = 0;
         let pid = match unsafe { waitpid(-get_pgid(), &mut status, 0) } {
@@ -387,7 +360,6 @@ mod os_wait {
     use std::{cmp, ptr};
 
     impl RegisterChild for Command {
-        #[inline(always)]
         fn register_child(&mut self) -> &mut Self {
             self
         }
@@ -413,7 +385,6 @@ mod os_wait {
     }
 
     /// Returns the exit status and the index of the child process that exited.
-    #[inline(always)]
     pub(super) fn wait_on_children(processes: &[ChildProcess]) -> Result<(ExitStatus, usize)> {
         // Sadly windows doesn't support waiting on more than 64 processes at once.
         let mut handles = [ptr::null_mut(); MAXIMUM_WAIT_OBJECTS];
