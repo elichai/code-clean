@@ -31,7 +31,11 @@ fn default_jobs() -> usize {
 fn should_ignore(path: &Path) -> bool {
     // `.git` is only reachable with `--hidden`, and descending into it never finds anything to clean.
     const IGNORE_LIST: &[&str] = &["node_modules", ".git"];
+    // `cargo clean` deletes a `target` next to a `Cargo.toml` while we would search it, and its build outputs
+    // (e.g. a `-sys` crate's CMake build) aren't projects.
     IGNORE_LIST.iter().any(|&ignore| path.ends_with(ignore))
+        || path.ends_with("target")
+            && fs::symlink_metadata(path.with_file_name("Cargo.toml")).is_ok_and(|m| !m.is_dir())
 }
 
 fn is_hidden(path: &Path) -> bool {

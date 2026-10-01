@@ -404,6 +404,29 @@ fn test_cargo_needs_target() {
 }
 
 #[test]
+fn test_cargo_target_is_not_searched() {
+    let temp = TempDir::new();
+    let root = temp.path();
+    create_built_cargo_project(root, "crate");
+    // e.g. a `-sys` crate's CMake build in its OUT_DIR, which `cargo clean` deletes anyway.
+    create_project(root, "crate/target/debug/build/foo-sys/out", &["Makefile"]);
+    // A `target` that isn't Cargo's is searched.
+    create_project(root, "other/target/proj", &["Makefile"]);
+
+    let binary = env!("CARGO_BIN_EXE_code-clean");
+    let output = Command::new(binary)
+        .current_dir(root)
+        .env("LOG", "1")
+        .arg("--make")
+        .output()
+        .expect("Failed to run code-clean");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!ran(&stdout, "crate/target/debug/build/foo-sys/out/Makefile", ""), "{stdout}");
+    assert!(ran(&stdout, "other/target/proj/Makefile", "make clean"), "{stdout}");
+}
+
+#[test]
 fn test_missing_tool_is_not_a_failure() {
     let temp = TempDir::new();
     create_built_cargo_project(temp.path(), "proj");
