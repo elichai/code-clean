@@ -238,6 +238,23 @@ fn test_invalid_arguments() {
 }
 
 #[test]
+fn test_broken_git_dir() {
+    let temp = TempDir::new();
+    let root = temp.path();
+    let status = Command::new("git").args(["init", "-q"]).current_dir(root).status().expect("Failed to run git");
+    assert!(status.success());
+    // git would treat this as part of the outer repository, unless told to use this `.git`.
+    fs::create_dir_all(root.join("inner/.git")).unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_code-clean");
+    let output = Command::new(binary).current_dir(root).output().expect("Failed to run code-clean");
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("not a git repository"), "The broken .git should be reported: {stderr}");
+    assert_eq!(stderr.matches("Error in").count(), 1, "Only the broken .git should fail: {stderr}");
+}
+
+#[test]
 fn test_help() {
     let temp = TempDir::new();
     let root = temp.path();

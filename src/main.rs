@@ -95,7 +95,8 @@ impl ChildrenManager {
             "Makefile" => self.spawn_command("make", &["clean".as_ref()], path),
             "build.ninja" => self.spawn_command("ninja", &["clean".as_ref()], path),
             "gradlew" => self.spawn_command("./gradlew", &["clean".as_ref()], path),
-            ".git" => self.spawn_command("git", &["gc".as_ref()], path),
+            // Without `--git-dir`, git searches parent directories when this `.git` is broken.
+            ".git" => self.spawn_command("git", &["--git-dir".as_ref(), path.as_ref(), "gc".as_ref()], path),
             "package.json" => self.remove_node_modules(&path.with_file_name("node_modules")),
             _ => Ok(()),
         }
