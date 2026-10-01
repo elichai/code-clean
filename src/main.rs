@@ -23,8 +23,11 @@ macro_rules! try_continue {
     };
 }
 
-// We don't want to overwhelm the system with open files
-const MAX_KIDS: usize = 512 + 256;
+/// Most jobs wait on I/O, so run more of them than there are CPUs, but not so many that they exhaust
+/// file descriptors (macOS defaults to 256) or memory (e.g. one JVM per Gradle job).
+fn default_jobs() -> usize {
+    thread::available_parallelism().map_or(8, |n| n.get() * 4)
+}
 
 fn should_ignore(path: &Path) -> bool {
     // `.git` is only reachable with `--hidden`, and descending into it never finds anything to clean.
@@ -162,7 +165,7 @@ fn main() -> Result<()> {
     let kids_limit = env::args()
         .position(|a| a == "-j" || a == "--jobs")
         .and_then(|pos| env::args().nth(pos + 1).map(|v| usize::from_str(&v).unwrap()))
-        .unwrap_or(MAX_KIDS);
+        .unwrap_or_else(default_jobs);
     println!("Using {kids_limit} jobs");
     let traverse_hidden = env::args().any(|a| a == "-H" || a == "--hidden");
     let is_log_out = env::var("LOG").map(|v| v == "1" || v == "true").unwrap_or(false);

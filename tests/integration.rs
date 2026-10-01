@@ -198,12 +198,13 @@ fn test_jobs_argument_parsing() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Using 100 jobs"), "Should parse --jobs argument: {stdout}");
 
-    // Test default (no -j flag) uses MAX_KIDS (768)
+    // Test default (no -j flag) uses 4 jobs per CPU
     let output =
         Command::new(binary).current_dir(root).stdout(Stdio::piped()).output().expect("Failed to run code-clean");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("Using 768 jobs"), "Should use default MAX_KIDS: {stdout}");
+    let jobs = thread::available_parallelism().unwrap().get() * 4;
+    assert!(stdout.contains(&format!("Using {jobs} jobs")), "Should use 4 jobs per CPU: {stdout}");
 }
 
 #[test]
