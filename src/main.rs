@@ -122,7 +122,8 @@ impl ChildrenManager {
         if self.log_command {
             writeln!(io::stdout(), "[{path}]: rm -rf ", path = path.display())?;
         }
-        fs::remove_dir_all(path)
+        let path = path.to_path_buf();
+        self.spawn(path.clone(), move || fs::remove_dir_all(path))
     }
 
     /// Runs `program` in the directory of the `marker` file.
