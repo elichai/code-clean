@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
@@ -100,24 +100,25 @@ fn test_directory_traversal_and_detection() {
 
     // === Verify results ===
 
-    // 1. Cargo project at root - check cargo clean was logged
-    assert!(stdout.contains("cargo") && stdout.contains("clean"), "1. Should log cargo clean command");
+    // 1. Cargo project at root, plus the ones in 11 and 13, but not the ones in 8 and 9
+    assert!(ran(&stdout, "Cargo.toml", "cargo clean --manifest-path "), "1. Should run cargo clean");
+    assert_eq!(stdout.matches("]: cargo clean ").count(), 3, "1. Should run cargo clean exactly 3 times");
 
-    // 2. Nested Makefile project - check make clean was logged
-    assert!(stdout.contains("make") && stdout.contains("clean"), "2. Should log make clean command");
+    // 2. Nested Makefile project
+    assert!(ran(&stdout, "subdir/make_project/Makefile", "make clean"), "2. Should run make clean");
 
-    // 3. Ninja project - check ninja clean was logged
-    assert!(stdout.contains("ninja") && stdout.contains("clean"), "3. Should log ninja clean command");
+    // 3. Ninja project
+    assert!(ran(&stdout, "subdir/ninja_project/build.ninja", "ninja clean"), "3. Should run ninja clean");
 
-    // 4. Gradle project - check gradlew clean was logged
-    assert!(stdout.contains("gradlew") && stdout.contains("clean"), "4. Should log gradlew clean command");
+    // 4. Gradle project
+    assert!(ran(&stdout, "android_app/gradlew", "clean --no-daemon"), "4. Should run gradlew clean");
 
-    // 5. Git repo - check git gc was logged
-    assert!(stdout.contains("git") && stdout.contains("gc"), "5. Should log git gc command");
+    // 5. Git repo
+    assert!(ran(&stdout, "my_repo/.git", " gc"), "5. Should run git gc");
 
     // 6. Node.js project - check node_modules was deleted
     assert!(!root.join("web_app/node_modules").exists(), "6. web_app/node_modules should be deleted");
-    assert!(stdout.contains("rm -rf"), "6. Should log node_modules removal");
+    assert!(ran(&stdout, "web_app/node_modules", "rm -rf "), "6. Should log node_modules removal");
 
     // 7. Nested node_modules - check it was deleted
     assert!(
@@ -137,8 +138,8 @@ fn test_directory_traversal_and_detection() {
     // 10. Empty directories - nothing to check, just shouldn't error
 
     // 11. Multiple project files in same directory - both commands should be logged
-    let multi_cargo = stdout.contains("multi_project") && stdout.contains("cargo");
-    let multi_make = stdout.contains("multi_project") && stdout.contains("make");
+    let multi_cargo = ran(&stdout, "multi_project/Cargo.toml", "cargo clean --manifest-path ");
+    let multi_make = ran(&stdout, "multi_project/Makefile", "make clean");
     assert!(multi_cargo && multi_make, "11. Should handle multiple project files in same directory");
 
     // 12. Symlink to node_modules (Unix only)
@@ -155,8 +156,7 @@ fn test_directory_traversal_and_detection() {
     }
 
     // 13. Deeply nested project - check it was found
-    let nested: PathBuf = ["a", "b", "c", "d", "e", "f", "Cargo.toml"].iter().collect();
-    assert!(stdout.contains(&nested.display().to_string()), "13. Should find deeply nested projects");
+    assert!(ran(&stdout, "a/b/c/d/e/f/Cargo.toml", "cargo clean --manifest-path "), "13. Should find nested projects");
 
     // Verify "Waiting for child processes" message
     assert!(stdout.contains("Waiting for child processes"), "Should print waiting message");
@@ -366,10 +366,13 @@ fn test_hidden_flag() {
 
         assert!(output.status.success());
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.contains(".hidden_dir"), "{flag} should traverse hidden directories: {stdout}");
-        assert!(!stdout.contains(".git/proj"), "{flag} should not traverse into .git: {stdout}");
+        assert!(
+            ran(&stdout, ".hidden_dir/proj/Makefile", "make clean"),
+            "{flag} should traverse hidden dirs: {stdout}"
+        );
+        assert!(!ran(&stdout, "repo/.git/proj/Makefile", ""), "{flag} should not traverse into .git: {stdout}");
         // `.git` itself is still handled (git gc), it's just not descended into.
-        assert!(stdout.contains("gc"), "{flag} should still run git gc: {stdout}");
+        assert!(ran(&stdout, "repo/.git", " gc"), "{flag} should still run git gc: {stdout}");
     }
 
     // Without the flag, the hidden directory is skipped.
@@ -584,6 +587,13 @@ fn test_unrelated_child_process() {
         .expect("Failed to run code-clean");
     let output = wait_with_timeout(child);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// Whether code-clean logged a command containing `command` for the `/`-separated `marker` path.
+fn ran(stdout: &str, marker: &str, command: &str) -> bool {
+    let marker: PathBuf = marker.split('/').collect();
+    let marker = format!("{MAIN_SEPARATOR}{}]: ", marker.display());
+    stdout.lines().any(|line| line.split_once(&marker).is_some_and(|(_, cmd)| cmd.contains(command)))
 }
 
 /// Creates an executable shell script.
