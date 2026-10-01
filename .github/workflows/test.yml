@@ -28,8 +28,5 @@ jobs:
       - name: Run cargo clippy
         run: cargo clippy --tests -- -D warnings
 
-      - name: cargo run
-        run: cargo run
-
-      - name: cargo run release
-        run: cargo run --release
+      - name: Run cargo test
+        run: cargo test
