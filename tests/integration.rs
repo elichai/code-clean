@@ -1,8 +1,9 @@
 use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 /// Helper to create a directory and optionally a marker file inside it
@@ -408,6 +409,46 @@ fn test_children_do_not_inherit_stdin() {
     assert!(wait_with_timeout(child).status.success());
 }
 
+#[cfg(unix)]
+#[test]
+fn test_large_child_stderr() {
+    let temp = TempDir::new();
+    // More than a pipe buffer holds, followed by a byte that isn't valid UTF-8.
+    let script = r"head -c 200000 /dev/zero | tr '\0' x >&2; printf 'end\377' >&2; exit 1";
+    create_script(&temp.path().join("proj"), "gradlew", script);
+
+    let binary = env!("CARGO_BIN_EXE_code-clean");
+    let child = Command::new(binary)
+        .current_dir(temp.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("Failed to run code-clean");
+    let output = wait_with_timeout(child);
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("xxxxend\u{FFFD}"), "The child's stderr should be reported");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_unrelated_child_process() {
+    let temp = TempDir::new();
+    create_script(&temp.path().join("proj"), "gradlew", "sleep 2");
+
+    // `exec` makes the background `sleep` a child of code-clean that it didn't spawn.
+    let binary = env!("CARGO_BIN_EXE_code-clean");
+    let child = Command::new("sh")
+        .args(["-c", r#"sleep 1 & exec "$0" -j 1"#, binary])
+        .current_dir(temp.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("Failed to run code-clean");
+    let output = wait_with_timeout(child);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
 /// Creates an executable shell script.
 #[cfg(unix)]
 fn create_script(dir: &Path, name: &str, body: &str) {
@@ -420,15 +461,31 @@ fn create_script(dir: &Path, name: &str, body: &str) {
 
 /// Waits for `child` to exit, killing it and panicking if it takes too long.
 fn wait_with_timeout(mut child: Child) -> Output {
+    // Read the pipes on threads, so the child can't block on a full pipe.
+    let stdout = read_on_thread(child.stdout.take());
+    let stderr = read_on_thread(child.stderr.take());
     let deadline = Instant::now() + Duration::from_secs(30);
-    while child.try_wait().unwrap().is_none() {
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
         if Instant::now() > deadline {
             child.kill().unwrap();
             panic!("code-clean did not exit in time");
         }
         thread::sleep(Duration::from_millis(20));
-    }
-    child.wait_with_output().unwrap()
+    };
+    Output { status, stdout: stdout.join().unwrap(), stderr: stderr.join().unwrap() }
+}
+
+fn read_on_thread(pipe: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = pipe {
+            pipe.read_to_end(&mut buf).unwrap();
+        }
+        buf
+    })
 }
 
 /// A simple temporary directory guard that removes the directory on drop.

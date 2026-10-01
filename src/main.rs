@@ -1,20 +1,22 @@
 use std::ffi::OsStr;
-use std::process::ChildStderr;
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::{
     env::{self, current_dir},
     fmt, fs,
-    io::{self, Error, Read, Result, Write},
+    io::{self, Error, Result, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Command, Stdio},
     str::FromStr,
+    thread,
 };
 
 macro_rules! try_continue {
-    ($stderr_manager:expr, $expr:expr, $path:ident) => {
+    ($expr:expr, $path:ident) => {
         match $expr {
             Ok(val) => val,
             Err(err) => {
-                $stderr_manager.log_err(&$path, err)?;
+                log_err(&$path, err)?;
                 continue;
             }
         }
@@ -34,93 +36,82 @@ fn is_hidden(path: &Path) -> bool {
     path.file_name().and_then(OsStr::to_str).map(|s| s.starts_with('.')).unwrap_or(false)
 }
 
+fn log_err(path: &Path, err: impl fmt::Display) -> Result<()> {
+    writeln!(io::stderr(), "Error in: {path:?} => {err}")
+}
+
+type JobResult = (PathBuf, Result<()>);
+
+/// Runs jobs on worker threads, at most `max_kids` at a time.
 struct ChildrenManager {
-    kids: Vec<ChildProcess>,
+    running: usize,
     max_kids: usize,
-    stdout: io::StdoutLock<'static>,
-    stderr: StdErrManager,
+    tx: Sender<JobResult>,
+    rx: Receiver<JobResult>,
     log_command: bool,
 }
 
 impl ChildrenManager {
-    fn new(cap: usize, log_command: bool) -> Self {
-        Self {
-            kids: Vec::with_capacity(cap),
-            max_kids: cap,
-            stdout: io::stdout().lock(),
-            stderr: StdErrManager::new(),
-            log_command,
-        }
+    fn new(max_kids: usize, log_command: bool) -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self { running: 0, max_kids, tx, rx, log_command }
     }
-    fn push_wait(&mut self, kid: ChildProcess) -> Result<()> {
-        // IMPORTANT: Add the child FIRST, before calling wait_remove.
-        // Otherwise, waitpid could return this child's PID before we track it.
-        self.kids.push(kid);
 
-        // Now enforce the limit
-        if self.kids.len() >= self.max_kids {
-            self.try_wait_remove()?;
-        }
-        // If no sub-processes have exited yet, we have to wait for one to exit.
-        if self.kids.len() >= self.max_kids {
-            self.wait_remove()?;
-        }
+    /// Runs `job` on a new thread once a slot is free. Its error is reported against `path`.
+    fn spawn(&mut self, path: PathBuf, job: impl FnOnce() -> Result<()> + Send + 'static) -> Result<()> {
+        self.reap(self.max_kids.saturating_sub(1))?;
+        let tx = self.tx.clone();
+        thread::Builder::new().spawn(move || {
+            // Every job must report back, otherwise `reap` waits for it forever.
+            let res = panic::catch_unwind(AssertUnwindSafe(job)).unwrap_or_else(|_| Err(Error::other("job panicked")));
+            // Can only fail if the manager is gone, and then nobody is waiting for the result.
+            let _ = tx.send((path, res));
+        })?;
+        self.running += 1;
         Ok(())
     }
 
-    fn try_wait_remove(&mut self) -> Result<()> {
-        let mut i = 0;
-        while i < self.kids.len() {
-            if self.kids[i].try_wait_log(&mut self.stderr)? {
-                self.kids.swap_remove(i);
-            } else {
-                i += 1;
+    /// Logs finished jobs, blocking until at most `max_running` jobs are still running.
+    fn reap(&mut self, max_running: usize) -> Result<()> {
+        loop {
+            // `self` holds a sender, so the channel never disconnects and only `try_recv` can come back empty.
+            let done = if self.running > max_running { self.rx.recv().ok() } else { self.rx.try_recv().ok() };
+            let Some((path, res)) = done else { return Ok(()) };
+            self.running -= 1;
+            if let Err(err) = res {
+                log_err(&path, err)?;
             }
-        }
-        Ok(())
-    }
-
-    fn wait_remove(&mut self) -> Result<()> {
-        match os_wait::wait_on_children(&self.kids) {
-            Err(err) => self.stderr.log_os_err(err),
-            Ok((status, idx)) => self.kids.swap_remove(idx).log_output(status, &mut self.stderr),
         }
     }
 
     fn handle_path(&mut self, path: &Path) -> Result<()> {
-        let child = path
-            .file_name()
-            .and_then(OsStr::to_str)
-            .and_then(|file_name| match file_name {
-                "Cargo.toml" => Some(self.new_child_cargo_clean(path)),
-                "Makefile" => Some(self.new_child_make_clean(path)),
-                "build.ninja" => Some(self.new_child_ninja_clean(path)),
-                "gradlew" => Some(self.new_child_gradlew_clean(path)),
-                ".git" => Some(self.new_child_git_clean(path)),
-                "package.json" => {
-                    self.new_child_node_modules(&path.with_file_name("node_modules")).map(|_| None).transpose()
-                }
-                _ => None,
-            })
-            .transpose()?;
-        if let Some(child) = child {
-            self.push_wait(child)?;
+        let Some(file_name) = path.file_name().and_then(OsStr::to_str) else { return Ok(()) };
+        match file_name {
+            "Cargo.toml" => {
+                self.spawn_command("cargo", &["clean".as_ref(), "--manifest-path".as_ref(), path.as_ref()], path)
+            }
+            "Makefile" => self.spawn_command("make", &["clean".as_ref()], path),
+            "build.ninja" => self.spawn_command("ninja", &["clean".as_ref()], path),
+            "gradlew" => self.spawn_command("./gradlew", &["clean".as_ref()], path),
+            ".git" => self.spawn_command("git", &["gc".as_ref()], path),
+            "package.json" => self.remove_node_modules(&path.with_file_name("node_modules")),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
-    fn print_command(&mut self, program: &str, args: &[&OsStr], path: &Path) -> Result<()> {
+    fn print_command(&self, program: &str, args: &[&OsStr], path: &Path) -> Result<()> {
         if !self.log_command {
             return Ok(());
         }
-        write!(&mut self.stdout, "[{path}]: {program}", path = path.display())?;
+        let mut stdout = io::stdout().lock();
+        write!(stdout, "[{path}]: {program}", path = path.display())?;
         for arg in args {
-            write!(&mut self.stdout, " {}", arg.display())?;
+            write!(stdout, " {}", arg.display())?;
         }
-        writeln!(&mut self.stdout)
+        writeln!(stdout)
     }
 
-    fn new_child_node_modules(&mut self, path: &Path) -> Result<()> {
+    fn remove_node_modules(&mut self, path: &Path) -> Result<()> {
         assert!(path.ends_with("node_modules"));
         // `symlink_metadata` doesn't follow symlinks, so a symlinked `node_modules` is left alone.
         match fs::symlink_metadata(path) {
@@ -129,77 +120,41 @@ impl ChildrenManager {
             _ => return Ok(()),
         }
         if self.log_command {
-            writeln!(&mut self.stdout, "[{path}]: rm -rf ", path = path.display())?;
+            writeln!(io::stdout(), "[{path}]: rm -rf ", path = path.display())?;
         }
         fs::remove_dir_all(path)
     }
 
-    fn new_child(&mut self, program: &str, args: &[&OsStr], path: &Path) -> Result<ChildProcess> {
-        self.print_command(program, args, path)?;
-        ChildProcess::new(program, args, path)
-    }
-    fn new_child_make_clean(&mut self, path: &Path) -> Result<ChildProcess> {
-        self.new_child("make", &["clean".as_ref()], path)
-    }
-    fn new_child_gradlew_clean(&mut self, path: &Path) -> Result<ChildProcess> {
-        self.new_child("./gradlew", &["clean".as_ref()], path)
-    }
-    fn new_child_ninja_clean(&mut self, path: &Path) -> Result<ChildProcess> {
-        self.new_child("ninja", &["clean".as_ref()], path)
-    }
-    fn new_child_cargo_clean(&mut self, path: &Path) -> Result<ChildProcess> {
-        self.new_child("cargo", &["clean".as_ref(), "--manifest-path".as_ref(), path.as_ref()], path)
-    }
-    fn new_child_git_clean(&mut self, path: &Path) -> Result<ChildProcess> {
-        self.new_child("git", &["gc".as_ref()], path)
+    /// Runs `program` in the directory of the `marker` file.
+    fn spawn_command(&mut self, program: &str, args: &[&OsStr], marker: &Path) -> Result<()> {
+        self.print_command(program, args, marker)?;
+        let dir = marker.parent().expect("paths from `read_dir` have a parent");
+        let mut cmd = Command::new(program);
+        cmd.args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+        self.spawn(dir.to_path_buf(), move || run(cmd))
     }
 }
 
 impl Drop for ChildrenManager {
     fn drop(&mut self) {
-        // Wait on all sub-processes.
-        self.kids.drain(..).for_each(|child| {
-            child.wait_log(&mut self.stderr).expect("Failed to wait on child process while dropping ChildrenManager");
-        });
+        // Wait for all jobs. Every error return consumed a job, so this terminates.
+        while self.reap(0).is_err() {}
     }
 }
 
-struct StdErrManager {
-    stderr: io::StderrLock<'static>,
-    buf: String,
-}
-
-impl StdErrManager {
-    fn new() -> Self {
-        Self { stderr: io::stderr().lock(), buf: String::with_capacity(256) }
+/// Runs `cmd` to completion and turns a failure into an error that includes its stderr.
+fn run(mut cmd: Command) -> Result<()> {
+    const IGNORE_LIST: &[&str] = &["No rule to make target"];
+    // `output` reads stderr while the child runs, so the child can't block on a full pipe.
+    let output = cmd.output()?;
+    if output.status.success() {
+        return Ok(());
     }
-
-    fn log_err(&mut self, path: &impl AsRef<Path>, err: impl std::error::Error) -> Result<()> {
-        writeln!(&mut self.stderr, "Error in: {:?} => {}", path.as_ref(), err)
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if IGNORE_LIST.iter().any(|&s| stderr.contains(s)) {
+        return Ok(()); // Ignore this error
     }
-    fn log_os_err(&mut self, err: impl std::error::Error) -> Result<()> {
-        writeln!(&mut self.stderr, "Operating System Error: {err}")
-    }
-
-    fn log_child_stderr(
-        &mut self,
-        path: &impl AsRef<Path>,
-        status: ExitStatus,
-        child_stderr: &mut Option<ChildStderr>,
-    ) -> Result<()> {
-        const IGNORE_LIST: &[&str] = &["No rule to make target"];
-
-        self.buf.clear();
-        if let Some(stderr_handler) = child_stderr
-            && let Err(err) = stderr_handler.read_to_string(&mut self.buf)
-        {
-            return self.log_err(path, err);
-        }
-        if IGNORE_LIST.iter().any(|&s| self.buf.contains(s)) {
-            return Ok(()); // Ignore this error
-        }
-        self.log_err(path, Error::other(format!("{status}, stderr: {}", self.buf)))
-    }
+    Err(Error::other(format!("{}, stderr: {stderr}", output.status)))
 }
 
 fn main() -> Result<()> {
@@ -218,19 +173,20 @@ fn main() -> Result<()> {
     dirs.push(root.clone());
     //. Loop over subdirectories, this is a replacement of recursion. (to prevent stack overflow and smashing)
     while let Some(dir) = dirs.pop() {
-        for entry in try_continue!(&mut kids_manager.stderr, fs::read_dir(&dir), dir) {
-            let entry = try_continue!(&mut kids_manager.stderr, entry, dir);
+        for entry in try_continue!(fs::read_dir(&dir), dir) {
+            let entry = try_continue!(entry, dir);
             let path = entry.path();
-            let metadata = try_continue!(&mut kids_manager.stderr, entry.metadata(), path);
-            try_continue!(&mut kids_manager.stderr, kids_manager.handle_path(&path), path);
+            let metadata = try_continue!(entry.metadata(), path);
+            try_continue!(kids_manager.handle_path(&path), path);
             // This won't traverse symlinks, as `entry.metadata()` is the same as `symlink_metadata()`.
             if metadata.is_dir() && !should_ignore(&path) && (traverse_hidden || !is_hidden(&path)) {
                 dirs.push(path);
             }
         }
     }
-    writeln!(kids_manager.stdout, "Waiting for child processes to finish")?;
+    writeln!(io::stdout(), "Waiting for child processes to finish")?;
     // At the end wait for all currently running sub-processes to finish.
+    kids_manager.reap(0)?;
     drop(kids_manager);
     // Other disk activity during the run also changes the free space, so this is approximate.
     match (space_before, available_space(&root)) {
@@ -240,174 +196,6 @@ fn main() -> Result<()> {
     }
     println!("Done");
     Ok(())
-}
-
-struct ChildProcess {
-    child: Child,
-    path: PathBuf,
-}
-
-impl ChildProcess {
-    fn new(program: &str, args: &[&OsStr], path: &Path) -> Result<Self> {
-        assert!(path.is_absolute());
-        let path = path.parent().unwrap();
-        Ok(Self {
-            child: Command::new(program)
-                .args(args)
-                .current_dir(path)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .register_child()
-                .spawn()?,
-            path: path.into(),
-        })
-    }
-
-    fn try_wait_log(&mut self, stderr_manager: &mut StdErrManager) -> Result<bool> {
-        self.child
-            .try_wait()
-            .transpose()
-            .map_or_else(|| Ok(false), |res| self.log_res(stderr_manager, res).map(|()| true))
-    }
-    fn log_output(&mut self, status: ExitStatus, stderr_manager: &mut StdErrManager) -> Result<()> {
-        if status.success() {
-            Ok(())
-        } else {
-            stderr_manager.log_child_stderr(&self.path, status, &mut self.child.stderr)
-        }
-    }
-    fn log_res(&mut self, stderr_manager: &mut StdErrManager, res: Result<ExitStatus>) -> Result<()> {
-        match res {
-            Err(err) => stderr_manager.log_err(&self.path, err),
-            Ok(status) => self.log_output(status, stderr_manager),
-        }
-    }
-    fn wait_log(mut self, stderr_manager: &mut StdErrManager) -> Result<()> {
-        let res = self.child.wait();
-        self.log_res(stderr_manager, res)
-    }
-}
-
-trait RegisterChild {
-    fn register_child(&mut self) -> &mut Self;
-}
-
-#[cfg(unix)]
-mod os_wait {
-    use crate::{ChildProcess, RegisterChild};
-    use std::ffi::c_int;
-    use std::io::Result;
-    use std::os::unix::prelude::ExitStatusExt;
-    use std::os::unix::process::CommandExt;
-    use std::process::{Command, ExitStatus, abort};
-    use std::sync::atomic::{AtomicI32, Ordering};
-    #[allow(non_camel_case_types)]
-    type pid_t = i32;
-    unsafe extern "C" {
-        fn waitpid(pid: pid_t, wstatus: *mut c_int, options: c_int) -> pid_t;
-        fn getpgrp() -> pid_t;
-    }
-    fn get_pgid() -> pid_t {
-        static PGID: AtomicI32 = AtomicI32::new(-1);
-        let cur_pgid = PGID.load(Ordering::Relaxed);
-        if cur_pgid != -1 {
-            // Check if we already have a pgid
-            return cur_pgid;
-        }
-        // We don't have a pgid yet, so we need to get one.
-        let pgid = unsafe { getpgrp() };
-        // getpgid(), and the BSD-specific getpgrp() return a process group on success.
-        // On error, -1 is returned, and errno is set to indicate the error.
-        if pgid == -1 {
-            eprintln!("{:?}", std::io::Error::last_os_error());
-            abort();
-        }
-        let last_pgid = PGID.swap(pgid, Ordering::Relaxed);
-        // Make sure that if we raced another thread we got the same pgid.
-        assert!(last_pgid == -1 || last_pgid == pgid, "last_pgid: {last_pgid}, pgid: {pgid}");
-        pgid
-    }
-
-    impl RegisterChild for Command {
-        fn register_child(&mut self) -> &mut Self {
-            self.process_group(get_pgid())
-        }
-    }
-
-    /// Returns the exit status and the index of the child process that exited.
-    pub(super) fn wait_on_children(processes: &[ChildProcess]) -> Result<(ExitStatus, usize)> {
-        let mut status: c_int = 0;
-        let pid = match unsafe { waitpid(-get_pgid(), &mut status, 0) } {
-            -1 => return Err(std::io::Error::last_os_error()),
-            pid if pid.is_positive() => pid,
-            _ => abort(),
-        };
-        let pid_u32 = u32::try_from(pid).expect("pid should fit in u32");
-        let index = processes.iter().position(|p| p.child.id() == pid_u32).unwrap_or_else(|| {
-            let pids = processes.iter().map(|p| p.child.id()).collect::<Vec<_>>();
-            panic!("waitpid returned unknown pid: {pid_u32}, known pids: {pids:?}")
-        });
-        Ok((ExitStatus::from_raw(status), index))
-    }
-}
-
-#[cfg(windows)]
-#[allow(clippy::upper_case_acronyms)]
-mod os_wait {
-    use crate::{ChildProcess, RegisterChild};
-    use std::ffi::{c_int, c_ulong};
-    use std::io::Result;
-    use std::os::windows::{io::AsRawHandle, process::ExitStatusExt, raw::HANDLE};
-    use std::process::{Command, ExitStatus};
-    use std::{cmp, ptr};
-
-    impl RegisterChild for Command {
-        fn register_child(&mut self) -> &mut Self {
-            self
-        }
-    }
-
-    type DWORD = c_ulong;
-    type BOOL = c_int;
-    type LPDWORD = *mut DWORD;
-
-    const MAXIMUM_WAIT_OBJECTS: usize = 64;
-    const WAIT_OBJECT_0: DWORD = 0;
-    const WAIT_FAILED: DWORD = 0xFFFFFFFF;
-    const INFINITE: DWORD = 0xFFFFFFFF;
-    const FALSE: BOOL = 0;
-    unsafe extern "system" {
-        fn WaitForMultipleObjects(
-            n_count: DWORD,
-            lp_handles: *const HANDLE,
-            b_wait_all: BOOL,
-            dw_milliseconds: DWORD,
-        ) -> DWORD;
-        fn GetExitCodeProcess(h_process: HANDLE, lp_exit_code: LPDWORD) -> BOOL;
-    }
-
-    /// Returns the exit status and the index of the child process that exited.
-    pub(super) fn wait_on_children(processes: &[ChildProcess]) -> Result<(ExitStatus, usize)> {
-        // Sadly windows doesn't support waiting on more than 64 processes at once.
-        let mut handles = [ptr::null_mut(); MAXIMUM_WAIT_OBJECTS];
-        let size = cmp::min(processes.len(), MAXIMUM_WAIT_OBJECTS);
-        for (i, p) in processes.iter().take(size).enumerate() {
-            handles[i] = p.child.as_raw_handle();
-        }
-        let index = match unsafe { WaitForMultipleObjects(size as DWORD, handles.as_ptr(), FALSE, INFINITE) } {
-            WAIT_FAILED => return Err(std::io::Error::last_os_error()),
-            ret => (ret - WAIT_OBJECT_0) as usize,
-        };
-        let mut status = 0;
-        let handle = processes[index].child.as_raw_handle();
-        // If the function succeeds, the return value is nonzero.
-        // If the function fails, the return value is zero.
-        if unsafe { GetExitCodeProcess(handle, &mut status) } == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok((ExitStatus::from_raw(status), index))
-    }
 }
 
 /// Bytes available to unprivileged users on the filesystem containing `path`.
