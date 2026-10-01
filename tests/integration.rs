@@ -214,7 +214,9 @@ fn test_jobs_argument_parsing() {
 fn test_non_utf8_hidden_directory() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let temp = TempDir::new();
-    create_project(&temp.path().join(OsStr::from_bytes(b".hidden\xff")), ".", &["Makefile"]);
+    let dir = temp.path().join(OsStr::from_bytes(b".hidden\xff"));
+    fs::create_dir(&dir).unwrap();
+    File::create(dir.join("Makefile")).unwrap();
 
     let binary = env!("CARGO_BIN_EXE_code-clean");
     let output = Command::new(binary)
@@ -291,7 +293,7 @@ fn test_gradlew_runs() {
     create_script(&proj, "gradlew", "touch ran");
     #[cfg(windows)]
     {
-        create_project(&proj, ".", &["gradlew"]);
+        create_project(temp.path(), "proj", &["gradlew"]);
         fs::write(proj.join("gradlew.bat"), "@type nul > ran\r\n").unwrap();
     }
 
