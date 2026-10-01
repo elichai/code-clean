@@ -122,9 +122,11 @@ impl ChildrenManager {
 
     fn new_child_node_modules(&mut self, path: &Path) -> Result<()> {
         assert!(path.ends_with("node_modules"));
-        // use symlink_metadata to make sure it's a directory and not follow the symlink
-        if !path.exists() || !fs::symlink_metadata(path)?.is_dir() {
-            return Ok(());
+        // `symlink_metadata` doesn't follow symlinks, so a symlinked `node_modules` is left alone.
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+            _ => return Ok(()),
         }
         if self.log_command {
             writeln!(&mut self.stdout, "[{path}]: rm -rf ", path = path.display())?;
