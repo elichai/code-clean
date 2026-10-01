@@ -323,7 +323,7 @@ fn test_log_environment_variable() {
         .expect("Failed to run code-clean");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("cargo") && stdout.contains("clean"), "LOG=1 should show commands");
+    assert!(stdout.contains("cargo clean --manifest-path "), "LOG=1 should show space-separated commands: {stdout}");
 
     // Test LOG=true also works
     let output = Command::new(binary)

@@ -121,9 +121,9 @@ impl ChildrenManager {
         if !self.log_command {
             return Ok(());
         }
-        write!(&mut self.stdout, "[{path}]: {program} ", path = path.display())?;
-        for arg in args.iter().map(|s| s.to_str().expect("Expect valid utf-8")) {
-            write!(&mut self.stdout, "{arg}")?;
+        write!(&mut self.stdout, "[{path}]: {program}", path = path.display())?;
+        for arg in args {
+            write!(&mut self.stdout, " {}", arg.display())?;
         }
         writeln!(&mut self.stdout)
     }
