@@ -238,6 +238,25 @@ fn test_invalid_arguments() {
 }
 
 #[test]
+fn test_marker_directories() {
+    let temp = TempDir::new();
+    let root = temp.path();
+    // Directories named like marker files are not projects.
+    for marker in ["Cargo.toml", "Makefile", "build.ninja", "gradlew", "package.json"] {
+        fs::create_dir_all(root.join("proj").join(marker)).unwrap();
+    }
+    let nm = root.join("proj/node_modules");
+    fs::create_dir_all(&nm).unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_code-clean");
+    let output = Command::new(binary).current_dir(root).env("LOG", "1").output().expect("Failed to run code-clean");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("]: "), "No commands should run: {stdout}");
+    assert!(nm.exists(), "node_modules should not be deleted");
+}
+
+#[test]
 fn test_gradlew_runs() {
     let temp = TempDir::new();
     let proj = temp.path().join("proj");

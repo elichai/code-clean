@@ -86,8 +86,12 @@ impl ChildrenManager {
         }
     }
 
-    fn handle_path(&mut self, path: &Path) -> Result<()> {
+    fn handle_path(&mut self, path: &Path, is_dir: bool) -> Result<()> {
         let Some(file_name) = path.file_name().and_then(OsStr::to_str) else { return Ok(()) };
+        // Only `.git` can be a directory (it's a file in worktrees and submodules).
+        if is_dir && file_name != ".git" {
+            return Ok(());
+        }
         match file_name {
             "Cargo.toml" => {
                 self.spawn_command("cargo", &["clean".as_ref(), "--manifest-path".as_ref(), path.as_ref()], path)
@@ -242,7 +246,7 @@ fn main() -> Result<()> {
             // Usually comes from `readdir` without another syscall, and like `symlink_metadata()` it
             // doesn't follow symlinks, so they aren't traversed.
             let file_type = try_continue!(entry.file_type(), path);
-            try_continue!(kids_manager.handle_path(&path), path);
+            try_continue!(kids_manager.handle_path(&path, file_type.is_dir()), path);
             if file_type.is_dir() && !should_ignore(&path) && (traverse_hidden || !is_hidden(&path)) {
                 dirs.push(path);
             }
