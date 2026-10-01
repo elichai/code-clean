@@ -135,6 +135,8 @@ impl ChildrenManager {
         let dir = marker.parent().expect("paths from `read_dir` have a parent");
         let mut cmd = Command::new(program);
         cmd.args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+        // Otherwise rustup downloads the toolchain named in the project's `rust-toolchain.toml`.
+        cmd.env("RUSTUP_AUTO_INSTALL", "0");
         self.spawn(dir.to_path_buf(), move || run(cmd))
     }
 }

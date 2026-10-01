@@ -238,6 +238,26 @@ fn test_invalid_arguments() {
 }
 
 #[test]
+fn test_no_toolchain_install() {
+    let temp = TempDir::new();
+    let root = temp.path();
+    create_project(root, "proj", &["Cargo.toml"]);
+    // This toolchain doesn't exist, so even if rustup tries to install it, nothing is downloaded.
+    fs::write(root.join("proj/rust-toolchain.toml"), "[toolchain]\nchannel = \"0.0.1\"\n").unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_code-clean");
+    // Set by rustup when it runs `cargo test`, and it overrides `rust-toolchain.toml`.
+    let output = Command::new(binary)
+        .current_dir(root)
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .output()
+        .expect("Failed to run code-clean");
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("is not installed"), "rustup should not try to install the toolchain: {stderr}");
+}
+
+#[test]
 fn test_broken_git_dir() {
     let temp = TempDir::new();
     let root = temp.path();
