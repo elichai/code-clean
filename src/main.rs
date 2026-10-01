@@ -160,6 +160,28 @@ fn run(mut cmd: Command) -> Result<()> {
     Err(Error::other(format!("{}, stderr: {stderr}", output.status)))
 }
 
+const USAGE: &str = "\
+Usage: code-clean [OPTIONS]
+
+Cleans every project under the current directory:
+  Cargo.toml    cargo clean --manifest-path Cargo.toml
+  Makefile      make clean
+  build.ninja   ninja clean
+  gradlew       ./gradlew clean
+  .git          git gc
+  package.json  deletes the node_modules directory next to it
+
+WARNING: These tools act on each project's own files and configuration, and
+`make` and `./gradlew` run code from the project. Only run code-clean where
+you trust every project.
+
+Options:
+  -j, --jobs <N>  Run at most N jobs at once [default: 4 per CPU]
+  -H, --hidden    Also search hidden directories (never .git or node_modules)
+  -h, --help      Print this help
+
+Set LOG=1 to print each command.";
+
 struct Args {
     jobs: usize,
     traverse_hidden: bool,
@@ -177,6 +199,10 @@ fn parse_args() -> std::result::Result<Args, String> {
                 jobs = Some(parsed.ok_or_else(|| format!("invalid number of jobs: {}", value.display()))?);
             }
             Some("-H" | "--hidden") => traverse_hidden = true,
+            Some("-h" | "--help") => {
+                println!("{USAGE}");
+                process::exit(0)
+            }
             _ => return Err(format!("unknown argument: {}", arg.display())),
         }
     }
@@ -185,7 +211,7 @@ fn parse_args() -> std::result::Result<Args, String> {
 
 fn main() -> Result<()> {
     let Args { jobs: kids_limit, traverse_hidden } = parse_args().unwrap_or_else(|msg| {
-        eprintln!("error: {msg}");
+        eprintln!("error: {msg}\nRun `code-clean --help` for usage.");
         process::exit(2)
     });
     println!("Using {kids_limit} jobs");

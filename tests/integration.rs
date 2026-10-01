@@ -238,6 +238,23 @@ fn test_invalid_arguments() {
 }
 
 #[test]
+fn test_help() {
+    let temp = TempDir::new();
+    let root = temp.path();
+    create_project(root, "web", &["package.json"]);
+    let nm = root.join("web/node_modules");
+    fs::create_dir_all(&nm).unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_code-clean");
+    for flag in ["-h", "--help"] {
+        let output = Command::new(binary).current_dir(root).arg(flag).output().expect("Failed to run code-clean");
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).starts_with("Usage: "), "{flag} should print usage");
+        assert!(nm.exists(), "{flag} should not clean anything");
+    }
+}
+
+#[test]
 fn test_hidden_flag() {
     let temp = TempDir::new();
     let root = temp.path();
