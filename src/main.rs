@@ -49,6 +49,7 @@ type JobResult = (PathBuf, Result<()>);
 struct Allowed {
     make: bool,
     gradle: bool,
+    ninja: bool,
 }
 
 /// Runs jobs on worker threads, at most `max_kids` at a time.
@@ -105,7 +106,20 @@ impl ChildrenManager {
                 self.spawn_command("cargo", &["clean".as_ref(), "--manifest-path".as_ref(), path.as_ref()], path)
             }
             "Makefile" if self.allowed.make => self.spawn_command("make", &["clean".as_ref()], path),
-            "build.ninja" => self.spawn_command("ninja", &["clean".as_ref()], path),
+            "build.ninja" => {
+                // The project's `clean` target (e.g. from CMake or Meson) can delete more than the built-in
+                // `-t clean`, but runs a command from build.ninja. If there's no such target, `run` ignores
+                // the error.
+                let target =
+                    self.allowed.ninja.then(|| self.command("ninja", &["clean".as_ref()], path)).transpose()?;
+                let built_in = self.command("ninja", &["-t".as_ref(), "clean".as_ref()], path)?;
+                self.spawn(project_dir(path).to_path_buf(), move || {
+                    // The built-in clean runs even if the target failed.
+                    let target = target.map_or(Ok(()), run);
+                    let built_in = run(built_in);
+                    target.and(built_in)
+                })
+            }
             "gradlew" if self.allowed.gradle => {
                 // A relative program path is resolved against a different directory on each platform.
                 #[cfg(windows)]
@@ -151,15 +165,28 @@ impl ChildrenManager {
 
     /// Runs `program` in the directory of the `marker` file.
     fn spawn_command(&mut self, program: impl AsRef<OsStr>, args: &[&OsStr], marker: &Path) -> Result<()> {
+        let cmd = self.command(program, args, marker)?;
+        self.spawn(project_dir(marker).to_path_buf(), move || run(cmd))
+    }
+
+    /// Logs and builds a command that runs `program` in the directory of the `marker` file.
+    fn command(&self, program: impl AsRef<OsStr>, args: &[&OsStr], marker: &Path) -> Result<Command> {
         let program = program.as_ref();
         self.print_command(program, args, marker)?;
-        let dir = marker.parent().expect("paths from `read_dir` have a parent");
         let mut cmd = Command::new(program);
-        cmd.args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+        cmd.args(args)
+            .current_dir(project_dir(marker))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
         // Otherwise rustup downloads the toolchain named in the project's `rust-toolchain.toml`.
         cmd.env("RUSTUP_AUTO_INSTALL", "0");
-        self.spawn(dir.to_path_buf(), move || run(cmd))
+        Ok(cmd)
     }
+}
+
+fn project_dir(marker: &Path) -> &Path {
+    marker.parent().expect("paths from `read_dir` have a parent")
 }
 
 impl Drop for ChildrenManager {
@@ -171,7 +198,7 @@ impl Drop for ChildrenManager {
 
 /// Runs `cmd` to completion and turns a failure into an error that includes its stderr.
 fn run(mut cmd: Command) -> Result<()> {
-    const IGNORE_LIST: &[&str] = &["No rule to make target"];
+    const IGNORE_LIST: &[&str] = &["No rule to make target", "unknown target 'clean'"];
     // `output` reads stderr while the child runs, so the child can't block on a full pipe.
     let output = cmd.output()?;
     if output.status.success() {
@@ -190,20 +217,22 @@ Usage: code-clean [OPTIONS]
 Cleans every project under the current directory:
   Cargo.toml    cargo clean --manifest-path Cargo.toml
   Makefile      make clean                   (only with --make)
-  build.ninja   ninja clean
+  build.ninja   ninja clean                  (only with --ninja)
+                ninja -t clean
   gradlew       ./gradlew clean --no-daemon  (only with --gradle)
   .git          git gc
   package.json  deletes the node_modules directory next to it
 
 WARNING: These tools act on each project's own files and configuration.
-`make` and `./gradlew` also run code from the project, so only enable them
-where you trust every project.
+The ones that also run code from the project are off by default, so only
+enable them where you trust every project.
 
 Options:
   -j, --jobs <N>  Run at most N jobs at once [default: 4 per CPU]
   -H, --hidden    Also search hidden directories (never .git or node_modules)
       --make      Run `make clean` (runs project code)
       --gradle    Run `./gradlew clean` (runs project code)
+      --ninja     Also run the project's own `ninja clean` (runs project code)
       --trusted   Enable all of the above that run project code
   -h, --help      Print this help
 
@@ -230,7 +259,8 @@ fn parse_args() -> std::result::Result<Args, String> {
             Some("-H" | "--hidden") => traverse_hidden = true,
             Some("--make") => allowed.make = true,
             Some("--gradle") => allowed.gradle = true,
-            Some("--trusted") => allowed = Allowed { make: true, gradle: true },
+            Some("--ninja") => allowed.ninja = true,
+            Some("--trusted") => allowed = Allowed { make: true, gradle: true, ninja: true },
             Some("-h" | "--help") => {
                 println!("{USAGE}");
                 process::exit(0)

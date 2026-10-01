@@ -109,7 +109,9 @@ fn test_directory_traversal_and_detection() {
     assert!(ran(&stdout, "subdir/make_project/Makefile", "make clean"), "2. Should run make clean");
 
     // 3. Ninja project
-    assert!(ran(&stdout, "subdir/ninja_project/build.ninja", "ninja clean"), "3. Should run ninja clean");
+    let ninja = "subdir/ninja_project/build.ninja";
+    assert!(ran(&stdout, ninja, "ninja clean"), "3. Should run the clean target with --trusted");
+    assert!(ran(&stdout, ninja, "ninja -t clean"), "3. Should run ninja -t clean");
 
     // 4. Gradle project
     assert!(ran(&stdout, "android_app/gradlew", "clean --no-daemon"), "4. Should run gradlew clean");
@@ -325,6 +327,47 @@ fn test_project_code_is_opt_in() {
         assert!(output.status.success());
         assert_eq!(proj.join("make_ran").exists(), make, "make with {args:?}");
         assert_eq!(proj.join("gradle_ran").exists(), gradle, "gradlew with {args:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_ninja() {
+    let temp = TempDir::new();
+    let bin = temp.path().join("bin");
+    // Records its arguments, and imitates ninja's error when there's no `clean` target.
+    let script = r#"echo "$@" >> calls
+if [ "$1" = clean ]; then
+    [ -e target_fails ] && exit 1
+    [ -e has_target ] || { echo "ninja: error: unknown target 'clean', did you mean 'ninja -t clean'?" >&2; exit 1; }
+fi"#;
+    create_script(&bin, "ninja", script);
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let projects = ["has_target", "no_target", "target_fails"];
+    for proj in projects {
+        create_project(temp.path(), proj, &["build.ninja", proj]);
+    }
+
+    let binary = env!("CARGO_BIN_EXE_code-clean");
+    let cases: &[(&[&str], &str, usize)] = &[(&[], "-t clean\n", 0), (&["--ninja"], "clean\n-t clean\n", 1)];
+    for &(args, calls, errors) in cases {
+        for proj in projects {
+            let _ = fs::remove_file(temp.path().join(proj).join("calls"));
+        }
+        let output = Command::new(binary)
+            .current_dir(temp.path())
+            .env("PATH", &path)
+            .args(args)
+            .output()
+            .expect("Failed to run code-clean");
+        assert!(output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        // Only a failing target is an error, a missing one isn't.
+        assert_eq!(stderr.matches("Error in").count(), errors, "{args:?}: {stderr}");
+        for proj in projects {
+            let actual = fs::read_to_string(temp.path().join(proj).join("calls")).unwrap();
+            assert_eq!(actual, calls, "{proj} with {args:?}");
+        }
     }
 }
 

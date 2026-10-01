@@ -6,7 +6,8 @@ Frees disk space by cleaning every project under the current directory.
 | -------------- | ----------------------------------------------- | ----------------- |
 | `Cargo.toml`   | `cargo clean --manifest-path Cargo.toml`        |                   |
 | `Makefile`     | `make clean`                                    | yes, `--make`     |
-| `build.ninja`  | `ninja clean`                                   |                   |
+| `build.ninja`  | `ninja clean`                                   | yes, `--ninja`    |
+|                | then `ninja -t clean`                           |                   |
 | `gradlew`      | `./gradlew clean --no-daemon`                   | yes, `--gradle`   |
 | `.git`         | `git gc`                                        |                   |
 | `package.json` | deletes the `node_modules` directory next to it |                   |
@@ -24,12 +25,12 @@ downloads directory.
 ## Usage
 
 ```
-code-clean [-j <N>] [-H] [--make] [--gradle] [--trusted]
+code-clean [-j <N>] [-H] [--make] [--gradle] [--ninja] [--trusted]
 ```
 
 - `-j, --jobs <N>`: run at most N jobs at once (default: 4 per CPU).
 - `-H, --hidden`: also search hidden directories.
-- `--make`, `--gradle`: enable that tool. `--trusted`: enable all tools that run project code.
+- `--make`, `--gradle`, `--ninja`: enable that tool's project code. `--trusted`: enable all of them.
 - `LOG=1`: print each command.
 
 ## License
