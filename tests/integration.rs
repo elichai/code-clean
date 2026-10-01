@@ -207,6 +207,22 @@ fn test_jobs_argument_parsing() {
     assert!(stdout.contains(&format!("Using {jobs} jobs")), "Should use 4 jobs per CPU: {stdout}");
 }
 
+// macOS and Windows don't allow file names that aren't valid Unicode.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_non_utf8_hidden_directory() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let temp = TempDir::new();
+    create_project(&temp.path().join(OsStr::from_bytes(b".hidden\xff")), ".", &["Makefile"]);
+
+    let binary = env!("CARGO_BIN_EXE_code-clean");
+    let output =
+        Command::new(binary).current_dir(temp.path()).env("LOG", "1").output().expect("Failed to run code-clean");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("make clean"), "Hidden directories should be skipped: {stdout}");
+}
+
 #[test]
 fn test_invalid_arguments() {
     let temp = TempDir::new();

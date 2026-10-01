@@ -35,7 +35,7 @@ fn should_ignore(path: &Path) -> bool {
 }
 
 fn is_hidden(path: &Path) -> bool {
-    path.file_name().and_then(OsStr::to_str).map(|s| s.starts_with('.')).unwrap_or(false)
+    path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
 }
 
 fn log_err(path: &Path, err: impl fmt::Display) -> Result<()> {
