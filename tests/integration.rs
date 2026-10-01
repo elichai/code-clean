@@ -305,6 +305,33 @@ fn test_node_modules_variations() {
 }
 
 #[test]
+fn test_freed_space_summary() {
+    let temp = TempDir::new();
+    let root = temp.path();
+
+    create_project(root, "web", &["package.json"]);
+    let nm = root.join("web/node_modules");
+    fs::create_dir_all(&nm).unwrap();
+    fs::write(nm.join("big.js"), vec![1u8; 8 * 1024 * 1024]).unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_code-clean");
+    let output = Command::new(binary)
+        .current_dir(root)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("Failed to run code-clean");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!nm.exists());
+    assert!(!stderr.contains("Failed to measure free disk space"), "{stderr}");
+    // The exact amount depends on other disk activity, so only check that a summary is printed.
+    assert!(stdout.contains("Freed ~") || stdout.contains("Free disk space went down"), "{stdout}");
+}
+
+#[test]
 fn test_log_environment_variable() {
     let temp = TempDir::new();
     let root = temp.path();
