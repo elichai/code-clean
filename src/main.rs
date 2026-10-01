@@ -6,8 +6,7 @@ use std::{
     fmt, fs,
     io::{self, Error, Result, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    str::FromStr,
+    process::{self, Command, Stdio},
     thread,
 };
 
@@ -161,13 +160,35 @@ fn run(mut cmd: Command) -> Result<()> {
     Err(Error::other(format!("{}, stderr: {stderr}", output.status)))
 }
 
+struct Args {
+    jobs: usize,
+    traverse_hidden: bool,
+}
+
+fn parse_args() -> std::result::Result<Args, String> {
+    let mut args = env::args_os().skip(1);
+    let mut jobs = None;
+    let mut traverse_hidden = false;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("-j" | "--jobs") => {
+                let value = args.next().ok_or_else(|| format!("{} needs a value", arg.display()))?;
+                let parsed = value.to_str().and_then(|v| v.parse().ok()).filter(|&n| n > 0);
+                jobs = Some(parsed.ok_or_else(|| format!("invalid number of jobs: {}", value.display()))?);
+            }
+            Some("-H" | "--hidden") => traverse_hidden = true,
+            _ => return Err(format!("unknown argument: {}", arg.display())),
+        }
+    }
+    Ok(Args { jobs: jobs.unwrap_or_else(default_jobs), traverse_hidden })
+}
+
 fn main() -> Result<()> {
-    let kids_limit = env::args()
-        .position(|a| a == "-j" || a == "--jobs")
-        .and_then(|pos| env::args().nth(pos + 1).map(|v| usize::from_str(&v).unwrap()))
-        .unwrap_or_else(default_jobs);
+    let Args { jobs: kids_limit, traverse_hidden } = parse_args().unwrap_or_else(|msg| {
+        eprintln!("error: {msg}");
+        process::exit(2)
+    });
     println!("Using {kids_limit} jobs");
-    let traverse_hidden = env::args().any(|a| a == "-H" || a == "--hidden");
     let is_log_out = env::var("LOG").map(|v| v == "1" || v == "true").unwrap_or(false);
     let mut dirs = Vec::with_capacity(512);
     let mut kids_manager = ChildrenManager::new(kids_limit, is_log_out);

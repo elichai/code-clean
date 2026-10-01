@@ -208,6 +208,36 @@ fn test_jobs_argument_parsing() {
 }
 
 #[test]
+fn test_invalid_arguments() {
+    let temp = TempDir::new();
+    let root = temp.path();
+    create_project(root, "web", &["package.json"]);
+    let nm = root.join("web/node_modules");
+    fs::create_dir_all(&nm).unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_code-clean");
+    let cases: &[&[&str]] = &[&["--dry-run"], &["-j"], &["-j", "0"], &["-j", "abc"], &["-j4"], &["-H", "extra"]];
+    for args in cases {
+        let output = Command::new(binary).current_dir(root).args(*args).output().expect("Failed to run code-clean");
+        assert_eq!(output.status.code(), Some(2), "{args:?} should be rejected");
+        assert!(String::from_utf8_lossy(&output.stderr).starts_with("error: "), "{args:?}");
+        assert!(nm.exists(), "{args:?} should not clean anything");
+    }
+
+    #[cfg(unix)]
+    {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let output = Command::new(binary)
+            .current_dir(root)
+            .arg(OsStr::from_bytes(b"\xff"))
+            .output()
+            .expect("Failed to run code-clean");
+        assert_eq!(output.status.code(), Some(2), "Non-UTF-8 arguments should be rejected without panicking");
+        assert!(nm.exists());
+    }
+}
+
+#[test]
 fn test_hidden_flag() {
     let temp = TempDir::new();
     let root = temp.path();
