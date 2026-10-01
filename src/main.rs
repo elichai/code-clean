@@ -44,6 +44,13 @@ fn log_err(path: &Path, err: impl fmt::Display) -> Result<()> {
 
 type JobResult = (PathBuf, Result<()>);
 
+/// Tools that run code from the project, so they only run when enabled.
+#[derive(Clone, Copy, Default)]
+struct Allowed {
+    make: bool,
+    gradle: bool,
+}
+
 /// Runs jobs on worker threads, at most `max_kids` at a time.
 struct ChildrenManager {
     running: usize,
@@ -51,12 +58,13 @@ struct ChildrenManager {
     tx: Sender<JobResult>,
     rx: Receiver<JobResult>,
     log_command: bool,
+    allowed: Allowed,
 }
 
 impl ChildrenManager {
-    fn new(max_kids: usize, log_command: bool) -> Self {
+    fn new(max_kids: usize, log_command: bool, allowed: Allowed) -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { running: 0, max_kids, tx, rx, log_command }
+        Self { running: 0, max_kids, tx, rx, log_command, allowed }
     }
 
     /// Runs `job` on a new thread once a slot is free. Its error is reported against `path`.
@@ -96,9 +104,9 @@ impl ChildrenManager {
             "Cargo.toml" => {
                 self.spawn_command("cargo", &["clean".as_ref(), "--manifest-path".as_ref(), path.as_ref()], path)
             }
-            "Makefile" => self.spawn_command("make", &["clean".as_ref()], path),
+            "Makefile" if self.allowed.make => self.spawn_command("make", &["clean".as_ref()], path),
             "build.ninja" => self.spawn_command("ninja", &["clean".as_ref()], path),
-            "gradlew" => {
+            "gradlew" if self.allowed.gradle => {
                 // A relative program path is resolved against a different directory on each platform.
                 #[cfg(windows)]
                 let program = path.with_file_name("gradlew.bat");
@@ -181,19 +189,22 @@ Usage: code-clean [OPTIONS]
 
 Cleans every project under the current directory:
   Cargo.toml    cargo clean --manifest-path Cargo.toml
-  Makefile      make clean
+  Makefile      make clean                   (only with --make)
   build.ninja   ninja clean
-  gradlew       ./gradlew clean --no-daemon
+  gradlew       ./gradlew clean --no-daemon  (only with --gradle)
   .git          git gc
   package.json  deletes the node_modules directory next to it
 
-WARNING: These tools act on each project's own files and configuration, and
-`make` and `./gradlew` run code from the project. Only run code-clean where
-you trust every project.
+WARNING: These tools act on each project's own files and configuration.
+`make` and `./gradlew` also run code from the project, so only enable them
+where you trust every project.
 
 Options:
   -j, --jobs <N>  Run at most N jobs at once [default: 4 per CPU]
   -H, --hidden    Also search hidden directories (never .git or node_modules)
+      --make      Run `make clean` (runs project code)
+      --gradle    Run `./gradlew clean` (runs project code)
+      --trusted   Enable all of the above that run project code
   -h, --help      Print this help
 
 Set LOG=1 to print each command.";
@@ -201,12 +212,14 @@ Set LOG=1 to print each command.";
 struct Args {
     jobs: usize,
     traverse_hidden: bool,
+    allowed: Allowed,
 }
 
 fn parse_args() -> std::result::Result<Args, String> {
     let mut args = env::args_os().skip(1);
     let mut jobs = None;
     let mut traverse_hidden = false;
+    let mut allowed = Allowed::default();
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("-j" | "--jobs") => {
@@ -215,6 +228,9 @@ fn parse_args() -> std::result::Result<Args, String> {
                 jobs = Some(parsed.ok_or_else(|| format!("invalid number of jobs: {}", value.display()))?);
             }
             Some("-H" | "--hidden") => traverse_hidden = true,
+            Some("--make") => allowed.make = true,
+            Some("--gradle") => allowed.gradle = true,
+            Some("--trusted") => allowed = Allowed { make: true, gradle: true },
             Some("-h" | "--help") => {
                 println!("{USAGE}");
                 process::exit(0)
@@ -222,18 +238,18 @@ fn parse_args() -> std::result::Result<Args, String> {
             _ => return Err(format!("unknown argument: {}", arg.display())),
         }
     }
-    Ok(Args { jobs: jobs.unwrap_or_else(default_jobs), traverse_hidden })
+    Ok(Args { jobs: jobs.unwrap_or_else(default_jobs), traverse_hidden, allowed })
 }
 
 fn main() -> Result<()> {
-    let Args { jobs: kids_limit, traverse_hidden } = parse_args().unwrap_or_else(|msg| {
+    let Args { jobs: kids_limit, traverse_hidden, allowed } = parse_args().unwrap_or_else(|msg| {
         eprintln!("error: {msg}\nRun `code-clean --help` for usage.");
         process::exit(2)
     });
     println!("Using {kids_limit} jobs");
     let is_log_out = env::var("LOG").map(|v| v == "1" || v == "true").unwrap_or(false);
     let mut dirs = Vec::with_capacity(512);
-    let mut kids_manager = ChildrenManager::new(kids_limit, is_log_out);
+    let mut kids_manager = ChildrenManager::new(kids_limit, is_log_out, allowed);
     let root = current_dir()?;
     // Only the filesystem of the root is measured, other mounts in the tree are not.
     let space_before = available_space(&root);

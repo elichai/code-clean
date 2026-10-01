@@ -84,6 +84,7 @@ fn test_directory_traversal_and_detection() {
         .env("LOG", "1")
         .arg("-j")
         .arg("4") // Limit parallelism for predictable output
+        .arg("--trusted")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
@@ -214,8 +215,12 @@ fn test_non_utf8_hidden_directory() {
     create_project(&temp.path().join(OsStr::from_bytes(b".hidden\xff")), ".", &["Makefile"]);
 
     let binary = env!("CARGO_BIN_EXE_code-clean");
-    let output =
-        Command::new(binary).current_dir(temp.path()).env("LOG", "1").output().expect("Failed to run code-clean");
+    let output = Command::new(binary)
+        .current_dir(temp.path())
+        .env("LOG", "1")
+        .arg("--make")
+        .output()
+        .expect("Failed to run code-clean");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(!stdout.contains("make clean"), "Hidden directories should be skipped: {stdout}");
@@ -263,7 +268,12 @@ fn test_marker_directories() {
     fs::create_dir_all(&nm).unwrap();
 
     let binary = env!("CARGO_BIN_EXE_code-clean");
-    let output = Command::new(binary).current_dir(root).env("LOG", "1").output().expect("Failed to run code-clean");
+    let output = Command::new(binary)
+        .current_dir(root)
+        .env("LOG", "1")
+        .arg("--trusted")
+        .output()
+        .expect("Failed to run code-clean");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(!stdout.contains("]: "), "No commands should run: {stdout}");
@@ -284,9 +294,38 @@ fn test_gradlew_runs() {
     }
 
     let binary = env!("CARGO_BIN_EXE_code-clean");
-    let output = Command::new(binary).current_dir(temp.path()).output().expect("Failed to run code-clean");
+    let output =
+        Command::new(binary).current_dir(temp.path()).arg("--gradle").output().expect("Failed to run code-clean");
     assert!(output.status.success());
     assert!(proj.join("ran").exists(), "gradlew should run: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_project_code_is_opt_in() {
+    let temp = TempDir::new();
+    let proj = temp.path().join("proj");
+    // Both create a file in their working directory, so we can tell which ran.
+    create_script(&proj, "gradlew", "touch gradle_ran");
+    fs::write(proj.join("Makefile"), "clean:\n\ttouch make_ran\n").unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_code-clean");
+    let cases: &[(&[&str], bool, bool)] = &[
+        (&[], false, false),
+        (&["--make"], true, false),
+        (&["--gradle"], false, true),
+        (&["--make", "--gradle"], true, true),
+        (&["--trusted"], true, true),
+    ];
+    for &(args, make, gradle) in cases {
+        let _ = fs::remove_file(proj.join("make_ran"));
+        let _ = fs::remove_file(proj.join("gradle_ran"));
+        let output =
+            Command::new(binary).current_dir(temp.path()).args(args).output().expect("Failed to run code-clean");
+        assert!(output.status.success());
+        assert_eq!(proj.join("make_ran").exists(), make, "make with {args:?}");
+        assert_eq!(proj.join("gradle_ran").exists(), gradle, "gradlew with {args:?}");
+    }
 }
 
 #[test]
@@ -358,7 +397,7 @@ fn test_hidden_flag() {
         let output = Command::new(binary)
             .current_dir(root)
             .env("LOG", "1")
-            .arg(flag)
+            .args([flag, "--make"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .output()
@@ -379,6 +418,7 @@ fn test_hidden_flag() {
     let output = Command::new(binary)
         .current_dir(root)
         .env("LOG", "1")
+        .arg("--make")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
@@ -541,6 +581,7 @@ fn test_children_do_not_inherit_stdin() {
     let binary = env!("CARGO_BIN_EXE_code-clean");
     let child = Command::new(binary)
         .current_dir(temp.path())
+        .arg("--gradle")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -560,6 +601,7 @@ fn test_large_child_stderr() {
     let binary = env!("CARGO_BIN_EXE_code-clean");
     let child = Command::new(binary)
         .current_dir(temp.path())
+        .arg("--gradle")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -579,7 +621,7 @@ fn test_unrelated_child_process() {
     // `exec` makes the background `sleep` a child of code-clean that it didn't spawn.
     let binary = env!("CARGO_BIN_EXE_code-clean");
     let child = Command::new("sh")
-        .args(["-c", r#"sleep 1 & exec "$0" -j 1"#, binary])
+        .args(["-c", r#"sleep 1 & exec "$0" -j 1 --gradle"#, binary])
         .current_dir(temp.path())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
