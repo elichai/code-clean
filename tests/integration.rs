@@ -1,10 +1,15 @@
 use std::fs::{self, File};
-use std::io::Read;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::thread;
+#[cfg(unix)]
+use std::{
+    io::Read,
+    process::{Child, Output},
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
 
 /// Helper to create a directory and optionally a marker file inside it
 fn create_project(base: &Path, subpath: &str, files: &[&str]) {
@@ -839,6 +844,7 @@ fn create_script(dir: &Path, name: &str, body: &str) {
 }
 
 /// Waits for `child` to exit, killing it and panicking if it takes too long.
+#[cfg(unix)]
 fn wait_with_timeout(mut child: Child) -> Output {
     // Read the pipes on threads, so the child can't block on a full pipe.
     let stdout = read_on_thread(child.stdout.take());
@@ -857,6 +863,7 @@ fn wait_with_timeout(mut child: Child) -> Output {
     Output { status, stdout: stdout.join().unwrap(), stderr: stderr.join().unwrap() }
 }
 
+#[cfg(unix)]
 fn read_on_thread(pipe: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
     thread::spawn(move || {
         let mut buf = Vec::new();
