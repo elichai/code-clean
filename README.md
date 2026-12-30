@@ -9,7 +9,7 @@ Frees disk space by cleaning every project under the current directory.
 | `build.ninja`  | `ninja clean`                                   | yes, `--ninja`    |
 |                | then `ninja -t clean`                           |                   |
 | `gradlew`      | `./gradlew clean --no-daemon`                   | yes, `--gradle`   |
-| `.git`         | `git gc`                                        |                   |
+| `.git/`        | `git gc`                                        |                   |
 | `package.json` | deletes the `node_modules` directory next to it |                   |
 
 `cargo clean` only runs where a `target` directory is next to `Cargo.toml`. This skips workspace members (the root
@@ -17,6 +17,10 @@ cleans the whole workspace), crates that were never built, and projects with a c
 searched.
 
 In a CMake build tree, only the `Makefile` next to `CMakeCache.txt` runs, since it cleans the whole tree.
+
+`git gc` only runs when `.git` is a directory. Linked worktrees share the main repository's object database,
+so this avoids running GC again for each worktree. This also skips GC for submodules and other checkouts
+that use a `.git` file. Other cleanup still runs in these checkouts.
 
 Hidden directories are skipped unless you pass `-H`. `.git` and `node_modules` are never searched.
 Symlinks are never followed.

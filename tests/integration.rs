@@ -521,6 +521,24 @@ fn test_no_toolchain_install() {
 }
 
 #[test]
+fn test_git_gc_only_for_directories() {
+    let temp = TempDir::new();
+    let root = temp.path();
+    fs::create_dir_all(root.join("main/.git")).unwrap();
+    create_project(root, "linked", &[".git", "package.json"]);
+    let modules = root.join("linked/node_modules");
+    fs::create_dir(&modules).unwrap();
+
+    let binary = env!("CARGO_BIN_EXE_code-clean");
+    let output = Command::new(binary).current_dir(root).env("LOG", "1").output().expect("Failed to run code-clean");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(ran(&stdout, "main/.git", " gc"), "Expected GC for a .git directory: {stdout}");
+    assert!(!ran(&stdout, "linked/.git", " gc"), "Unexpected GC for a .git file: {stdout}");
+    assert!(!modules.exists(), "Other cleanup should still run in the linked worktree");
+}
+
+#[test]
 fn test_broken_git_dir() {
     let temp = TempDir::new();
     let root = temp.path();

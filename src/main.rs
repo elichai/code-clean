@@ -126,7 +126,7 @@ impl ChildrenManager {
 
     fn handle_path(&mut self, path: &Path, is_dir: bool, in_cmake_tree: bool) -> Result<()> {
         let Some(file_name) = path.file_name().and_then(OsStr::to_str) else { return Ok(()) };
-        // Only `.git` can be a directory (it's a file in worktrees and submodules).
+        // Only `.git` directories trigger cleanup.
         if is_dir && file_name != ".git" {
             return Ok(());
         }
@@ -161,7 +161,7 @@ impl ChildrenManager {
                 self.spawn_command(program, &["clean".as_ref(), "--no-daemon".as_ref()], path)
             }
             // Without `--git-dir`, git searches parent directories when this `.git` is broken.
-            ".git" => self.spawn_command("git", &["--git-dir".as_ref(), path.as_ref(), "gc".as_ref()], path),
+            ".git" if is_dir => self.spawn_command("git", &["--git-dir".as_ref(), path.as_ref(), "gc".as_ref()], path),
             "package.json" => self.remove_node_modules(&path.with_file_name("node_modules")),
             _ => Ok(()),
         }
@@ -258,7 +258,7 @@ Cleans every project under the current directory:
   build.ninja   ninja clean                  (only with --ninja)
                 ninja -t clean
   gradlew       ./gradlew clean --no-daemon  (only with --gradle)
-  .git          git gc
+  .git/         git gc                       (directories only)
   package.json  deletes the node_modules directory next to it
 
 WARNING: These tools act on each project's own files and configuration.
